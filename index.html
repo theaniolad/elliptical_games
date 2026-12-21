@@ -163,7 +163,8 @@ const TUNE = {
   tooFast: 1.5, warmupSeconds: 10,
   react: 0.12, follow: 0.25,
   colourTolerance: 0.05, minMarkerPixels: 6, jitter: 0.003,   // camera marker tracking
-  armContrast: 35, pathPoints: 60,                             // camera arm-path tracking    // seconds to catch up with pedalling and to reach the new height (smaller = snappier)
+  armContrast: 35, pathPoints: 60,                             // camera arm-path tracking
+  pllPhase: 4, pllFreq: 1,                                     // how fast the rpm tracker follows (higher = faster, noisier)    // seconds to catch up with pedalling and to reach the new height (smaller = snappier)
   itemEvery: 1.3, travelSeconds: 6, hitRadius: 0.11,
 };
 
@@ -208,6 +209,7 @@ const rawEffort = () => cam ? (performance.now() - camSeen < 600 ? camEffort : 0
 let cam = null, camEffort = 0, camSeen = 0, camPos = null, hist = [], turns = [], ext = null, dir = 1;
 let target = store.get('camColour', [230, 200, 40]);
 let line = store.get('camLine', null), picking = null, bg = null, rpm = 0;
+const pll = {phase: 0, f: 0.5, last: null, amp: 0, moved: 0};
 const SW = 240, SH = 180, small = document.createElement('canvas');
 small.width = SW; small.height = SH;
 const sx = small.getContext('2d', {willReadFrequently: true});
@@ -221,7 +223,7 @@ async function camera(deviceId) {
       ...(deviceId ? {deviceId: {exact: deviceId}} : {facingMode: 'environment'}),
       width: {ideal: 640}, height: {ideal: 480}, frameRate: {ideal: 60}}});
     $('vid').srcObject = cam; await $('vid').play();
-    $('camBox').hidden = false; hist = []; turns = []; ext = null; dir = 1;
+    $('camBox').hidden = false; hist = []; turns = []; ext = null; dir = 1; pll.last = null;
     const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
     const now = cam.getVideoTracks()[0].getSettings().deviceId;
     $('camSel').replaceChildren(...cams.map((d, i) => new Option(d.label || 'Camera ' + (i + 1), d.deviceId, false, d.deviceId === now)));
@@ -276,25 +278,30 @@ function track(now) {
     if (!last || Math.hypot(camPos[0] - last[1], camPos[1] - last[2]) > TUNE.jitter) hist.push([now, ...camPos]);
   }
   hist = hist.filter(q => now - q[0] < 3000);
-  // Find the arm's main direction and its turning points, to measure half a stroke.
-  if (camPos && hist.length > 5) {
-    const xs = hist.map(q => q[1]), ys = hist.map(q => q[2]);
-    const ax = Math.max(...xs) - Math.min(...xs) >= Math.max(...ys) - Math.min(...ys) ? 0 : 1, val = camPos[ax];
-    if (ext === null) ext = val;
-    if (dir >= 0 && val > ext) ext = val; else if (dir <= 0 && val < ext) ext = val;
-    if (dir >= 0 && val < ext - 0.02) { turns.push(now); dir = -1; ext = val; }
-    else if (dir <= 0 && val > ext + 0.02) { turns.push(now); dir = 1; ext = val; }
-    turns = turns.filter(x => now - x < 4000);
+  // Phase-locked loop: treat the arm as an oscillator x = cos(phase) and track its frequency every frame.
+  // Position gives cos(phase), velocity gives sin(phase); the loop corrects its phase and frequency from the difference.
+  const n = hist.length, q = hist[n - 1];
+  if (q && q !== pll.last && n > 5) {
+    const xs = hist.map(h => h[1]), ys = hist.map(h => h[2]);
+    const rx = Math.max(...xs) - Math.min(...xs), ry = Math.max(...ys) - Math.min(...ys), ax = rx >= ry ? 1 : 2;
+    const vals = ax === 1 ? xs : ys, amp = Math.max(rx, ry) / 2, mid = (Math.max(...vals) + Math.min(...vals)) / 2, s = q[ax];
+    if (pll.last && amp > 0.05) {
+      const dt = (q[0] - pll.last[0]) / 1000, v = (s - pll.last[ax]) / dt;
+      if (dt > 0 && dt < 0.5) {
+        pll.phase += 2 * Math.PI * pll.f * dt;
+        const meas = Math.atan2(-v / (2 * Math.PI * pll.f * amp), (s - mid) / amp);
+        const err = ((meas - pll.phase) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI;
+        pll.phase += TUNE.pllPhase * err * dt;
+        pll.f = clamp(pll.f + TUNE.pllFreq * err * dt, 0.2, 2.5);
+        if (Math.abs(s - pll.last[ax]) > 0.01) pll.moved = now;
+      }
+    }
+    pll.last = q; pll.amp = amp;
   }
-  // Averaging over exactly half a stroke cancels the slow-down at each end of the stroke.
-  const gaps = turns.slice(1).map((x, i) => x - turns[i]).slice(-3).sort((a, b) => a - b);
-  const fresh = gaps.length && now - turns[turns.length - 1] < 2000;
-  const win = fresh ? clamp(gaps[gaps.length >> 1], 250, 1200) : 750;
-  rpm = fresh ? 30000 / gaps[gaps.length >> 1] : 0;   // two turning points per revolution
-  const recent = hist.filter(q => now - q[0] <= win);
-  let path = 0;
-  for (let i = 1; i < recent.length; i++) path += Math.hypot(recent[i][1] - recent[i - 1][1], recent[i][2] - recent[i - 1][2]);
-  camEffort = now - camSeen < 600 ? path / (win / 1000) * 100 : 0;
+  const moving = now - pll.moved < 600 && pll.amp > 0.05 && now - camSeen < 600;
+  if (now - pll.moved > 1000) pll.f = 0.5;   // after a stop, restart the tracker from a slow pace
+  rpm = moving ? pll.f * 60 : 0;
+  camEffort = rpm;
   if (!$('camBox').hidden && !$('panel').hidden) {
     const o = $('ov'), c = o.getContext('2d');
     if (o.width !== v.videoWidth) { o.width = v.videoWidth; o.height = v.videoHeight; }
@@ -311,20 +318,20 @@ requestAnimationFrame(track);
 $('path').onclick = () => {
   if (line) { line = null; store.set('camLine', null); }
   else picking = [];
-  bg = null; hist = []; turns = []; ext = null; dir = 1; $('camHint').dataset.m = '?'; labels();
+  bg = null; hist = []; turns = []; ext = null; dir = 1; pll.last = null; $('camHint').dataset.m = '?'; labels();
 };
 $('ov').addEventListener('pointerdown', e => {
   const r = e.target.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * SW | 0, y = (e.clientY - r.top) / r.height * SH | 0;
   if (picking) {
     picking.push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]);
-    if (picking.length === 2) { line = picking; picking = null; store.set('camLine', line); bg = null; hist = []; turns = []; ext = null; dir = 1; labels(); }
+    if (picking.length === 2) { line = picking; picking = null; store.set('camLine', line); bg = null; hist = []; turns = []; ext = null; dir = 1; pll.last = null; labels(); }
     $('camHint').dataset.m = '?';
     return;
   }
   if (line) return;
   const d = sx.getImageData(clamp(x - 1, 0, SW - 3), clamp(y - 1, 0, SH - 3), 3, 3).data, sum = [0, 0, 0];
   for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) sum[k] += d[i + k] / 9;
-  target = sum.map(Math.round); store.set('camColour', target); hist = []; turns = []; ext = null; dir = 1;
+  target = sum.map(Math.round); store.set('camColour', target); hist = []; turns = []; ext = null; dir = 1; pll.last = null;
   log('marker colour ' + target.join(','));
 });
 function log(s) {
