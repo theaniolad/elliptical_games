@@ -190,7 +190,8 @@ function receive(m) {
   metrics = {...metrics, ...m}; lastData = performance.now();
   if ($('dbg').open) $('live').textContent = Object.entries(metrics).map(([k, v]) => k + ' ' + v).join(' · ');
 }
-const send = (ch, d) => ch.properties.writeWithoutResponse ? ch.writeValueWithoutResponse(d) : ch.writeValueWithResponse(d);
+// Kinomap and QZ use write requests (with response); some consoles ignore the other kind.
+const send = (ch, d) => ch.properties.write ? ch.writeValueWithResponse(d) : ch.writeValueWithoutResponse(d);
 async function listen(ch, fn) {
   ch.addEventListener('characteristicvaluechanged', e => { log('< ' + hex(bytesOf(e.target.value))); fn(e.target.value); });
   await ch.startNotifications();
