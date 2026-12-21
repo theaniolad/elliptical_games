@@ -73,6 +73,13 @@ const INIT = [
   raw(0xf0, 0xad, F, F, 0x00, 0x05, F, F, F, F, F, F, F, 0x00, 0x00, F, F, F, 0x01, F),
 ];
 
+// "Start workout" as sent by QZ: without it the console may report zeros.
+const START = [
+  raw(F, F, 0x94),
+  raw(0xf0, 0xcb, F, F, F, F, F, F, F, F, F, F, F, F, 0x01, 0x00, 0x14, 0x01, F, F),
+  raw(F, F, F, F, F, F, 0xbd),
+];
+
 // While connected, the app drives the console screen. Without these packets it stays dark.
 // Returns BLE writes of at most 20 bytes each.
 function displayWrites({elapsed = 0, speedKmh = 0, heartRate = 0, cadence = 0, kcal = 0, distanceKm = 0}) {
@@ -217,7 +224,7 @@ async function connect() {
     if (!ok && own) {
       const tx = await own.getCharacteristic(DOMYOS.write), feed = makeAssembler(p => receive(parseDomyos(p)));
       await listen(await own.getCharacteristic(DOMYOS.notify), v => feed(bytesOf(v)));
-      for (const c of INIT) { await send(tx, c); await sleep(300); }
+      for (const c of [...INIT, ...START]) { log('> ' + hex(c)); await send(tx, c); await sleep(300); }
       keepAlive(tx); ok = true;
     }
     ok ? status('ok', device.name || '') : status('unknown');
@@ -381,7 +388,7 @@ function tick(now) {
   let m = '';
   if (mode === 'warm' || mode === 'play') {
     if (online() && now - lastData > 3000) m = t('nodata');
-    else if (mode === 'warm') m = `${t('warm')} ${Math.ceil(TUNE.warmupSeconds - G.warm)}`;
+    else if (mode === 'warm') m = rawEffort() > 0 ? `${t('warm')} ${Math.ceil(TUNE.warmupSeconds - G.warm)}` : t('sleep');
     else if (G.ratio > TUNE.tooFast && online()) m = t('slow');
     else if (G.glow) m = t('glow');
     else if (G.ratio < 0.3) m = t('sleep');
