@@ -27,6 +27,7 @@ h1{font-size:clamp(30px,7vw,44px);line-height:1.05;margin:0 0 6px}p{margin:6px 0
 .row{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0}.row>*{flex:1 1 130px}
 #scores{margin:8px 0;padding:0;list-style:none}#scores li{display:flex;justify-content:space-between;border-top:2px solid #17324d33;padding:3px 0}
 pre{background:#17324d;color:#fff;font:13px/1.4 monospace;height:150px;overflow:auto;padding:8px;border-radius:10px;white-space:pre-wrap;word-break:break-all;user-select:text;-webkit-user-select:text}
+#ver{font-size:13px;opacity:.7;margin:8px 0 0}
 summary{min-height:44px;padding-top:10px;cursor:pointer}
 [hidden]{display:none!important}
 </style>
@@ -45,6 +46,7 @@ summary{min-height:44px;padding-top:10px;cursor:pointer}
   <div class="row"><button id="go" class="go"></button><button id="quit" hidden></button></div>
   <ul id="scores"></ul>
   <details id="dbg"><summary id="dbgT"></summary><p id="live"></p><pre id="log"></pre><button id="copy"></button></details>
+  <p id="ver"></p>
 </div></div>
 <script id="lib">
 // ---- Protocol layer: no DOM, copy this into your own app ----
@@ -317,6 +319,8 @@ function labels() {
   $('go').textContent = mode === 'pause' ? t('resume') : mode === 'end' ? t('next') : t('go');
   $('quit').hidden = mode !== 'pause'; $('quit').textContent = t('quit'); $('dbgT').textContent = t('data'); $('copy').textContent = t('copy');
   if (!busy) status(statusKey, statusExtra);
+  const built = new Date(document.lastModified);
+  $('ver').textContent = isNaN(built) ? '' : (lang === 'de' ? 'Stand: ' : 'Updated: ') + built.toLocaleString(lang === 'de' ? 'de-DE' : 'en-GB', {dateStyle: 'medium', timeStyle: 'short'});
   $('scores').hidden = mode === 'pause';
   $('scores').replaceChildren(...scores.map((s, i) => { const li = document.createElement('li'), b = document.createElement('b'); b.textContent = s.p; li.append(`${i + 1}. ${s.n}`, b); return li; }));
 }
