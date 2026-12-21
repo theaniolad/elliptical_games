@@ -60,11 +60,27 @@ const STATUS_LENGTH = 26;
 // Every command ends with the 8-bit sum of its preceding bytes.
 const frame = (...b) => Uint8Array.from([...b, b.reduce((s, x) => s + x, 0) & 0xff]);
 
-// READ-ONLY: nothing here sets resistance.
+// Startup copied from QZ (qdomyos-zwift). The two 0xad blocks leave resistance unchanged (0xff).
+const F = 0xff, raw = (...b) => Uint8Array.from(b);
 const INIT = [
   frame(0xf0, 0xc8, 0x01), frame(0xf0, 0xc9), frame(0xf0, 0xa3), frame(0xf0, 0xa4),
   frame(0xf0, 0xa5), frame(0xf0, 0xab), frame(0xf0, 0xc4, 0x03),
+  raw(0xf0, 0xad, F, F, F, F, F, F, F, F, F, F, F, F, F, F, F, F, 0x01, F), raw(F, F, 0x8b),
+  raw(0xf0, 0xcb, 0x02, 0x00, 0x08, F, F, F, F, F, F, F, F, F, F, F, F, F, 0x01, 0x00),
+  raw(0x00, 0x01, F, F, F, F, 0xb6),
+  raw(0xf0, 0xad, F, F, 0x00, 0x05, F, F, F, F, F, F, F, 0x00, 0x00, F, F, F, 0x01, F),
 ];
+
+// While connected, the app drives the console screen. Without these packets it stays dark.
+// Returns BLE writes of at most 20 bytes each.
+function displayWrites({elapsed = 0, speedKmh = 0, heartRate = 0, cadence = 0, kcal = 0, distanceKm = 0}) {
+  const sum = a => { a[a.length - 1] = a.slice(0, -1).reduce((s, x) => s + x, 0) & 0xff; return a; };
+  const odo = Math.round(distanceKm * 10) & 0xffff, spd = Math.trunc(speedKmh) & 0xffff, cal = Math.round(kcal) & 0xffff;
+  const a = sum(raw(0xf0, 0xcd, 0x01, odo >> 8, odo & 0xff, 0x01, ...Array(20).fill(F), 0));
+  const b = sum(raw(0xf0, 0xcb, 0x03, (elapsed / 60) & 0xff, elapsed % 60, F, 0x01, spd >> 8, spd & 0xff, 0x02, 0x01, 0x00,
+    heartRate & 0xff, 0x00, 0x01, 0x00, cadence & 0xff, 0x01, 0x01, cal >> 8, cal & 0xff, 0x01, F, F, F, F, 0));
+  return [a.slice(0, 20), a.slice(20), b.slice(0, 20), b.slice(20)];
+}
 const POLL = frame(0xf0, 0xac);
 
 // A status packet can arrive whole, or split into BLE notifications of 20 + 6 bytes.
@@ -171,7 +187,14 @@ async function listen(ch, fn) {
   await ch.startNotifications();
 }
 async function keepAlive(tx) {
-  try { while (online()) { await send(tx, POLL); await sleep(300); } } catch (e) { log('poll: ' + e.message); device?.gatt.disconnect(); }
+  const since = performance.now();
+  try {
+    for (let n = 1; online(); n++) {
+      if (n % 4) await send(tx, POLL);
+      else for (const w of displayWrites({...metrics, elapsed: Math.round((performance.now() - since) / 1000)})) await send(tx, w);
+      await sleep(300);
+    }
+  } catch (e) { log('poll: ' + e.message); device?.gatt.disconnect(); }
 }
 let statusKey = 'touch', statusExtra = '';
 const status = (k, extra = '') => { statusKey = k; statusExtra = extra; $('status').textContent = (TEXT.en[k] ? t(k) : k) + extra; };
@@ -230,7 +253,7 @@ function update(dt) {
     const e = rawEffort();
     if (e > 0) { G.warm += dt; if (G.warm > TUNE.warmupSeconds / 2) G.samples.push(e); }
     G.alt += (0.3 * Math.min(1, G.warm / 5) - G.alt) * dt;
-    if (G.warm >= TUNE.warmupSeconds) { G.comfy = median(G.samples); mode = 'play'; beep(523, 659, 784); }
+    if (G.warm >= TUNE.warmupSeconds) { G.comfy = median(G.samples); mode = 'play'; labels(); beep(523, 659, 784); }
     return;
   }
   G.ratio += (rawEffort() / G.comfy - G.ratio) * Math.min(1, dt * 3);
