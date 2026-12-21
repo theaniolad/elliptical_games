@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dragon flight</title>
+<meta name="claude:search" content="A pedal-powered arcade game for children. Players steer an orange dragon up and down by pedalling a cross trainer faster or slower, collecting stars and flying through rings in short rounds. It also works by touch or keyboard. Bright illustrated sky, green hills, English and German. Also called an exergame or fitness game.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap">
+<style>
+:root{color-scheme:light;--ink:#17324d;--sky:#4cc3ea;--hot:#e8472b;--sun:#ffd23f;--paper:#fffaf0}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--sky);color:var(--ink);font:600 17px/1.4 "Baloo 2",ui-rounded,system-ui,sans-serif;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+button,select,input{font:inherit;color:inherit;min-height:46px;border-radius:14px;border:3px solid var(--ink);background:#fff;padding:4px 16px}
+button{cursor:pointer}button.go{background:var(--hot);color:#fff;font-size:21px;font-weight:800}
+button[aria-pressed=true]{background:var(--sun)}
+:focus-visible{outline:4px solid var(--sun);outline-offset:2px}
+#hud{position:fixed;inset:10px 12px auto;display:flex;gap:10px;align-items:center;font-size:22px;font-weight:800}
+#hud>span{background:var(--paper);border-radius:14px;padding:4px 14px}
+#hud .grow{flex:1;height:26px;padding:0;overflow:hidden;border:3px solid var(--ink)}
+#bar{display:block;height:100%;width:0;background:var(--sun)}
+#msg{position:fixed;inset:72px 12px auto;text-align:center;font-size:clamp(22px,5vw,34px);font-weight:800;color:#fff;text-shadow:0 2px 0 var(--ink),0 0 8px var(--ink);pointer-events:none}
+#panel{position:fixed;inset:0;display:grid;place-items:safe center;padding:12px;overflow:auto;touch-action:pan-y}
+#card{width:min(560px,100%);background:var(--paper);border:4px solid var(--ink);border-radius:24px;padding:16px 20px}
+h1{font-size:clamp(30px,7vw,44px);line-height:1.05;margin:0 0 6px}p{margin:6px 0}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0}.row>*{flex:1 1 130px}
+#scores{margin:8px 0;padding:0;list-style:none}#scores li{display:flex;justify-content:space-between;border-top:2px solid #17324d33;padding:3px 0}
+pre{background:#17324d;color:#fff;font:13px/1.4 monospace;height:150px;overflow:auto;padding:8px;border-radius:10px;white-space:pre-wrap;word-break:break-all;user-select:text;-webkit-user-select:text}
+summary{min-height:44px;padding-top:10px;cursor:pointer}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="hud" hidden><span id="time"></span><span id="pts"></span><span class="grow"><i id="bar"></i></span><button id="pause" aria-label="Pause">II</button></div>
+<div id="msg" aria-live="polite"></div>
+<div id="panel"><div id="card">
+  <h1 id="title"></h1><p id="text"></p>
+  <div id="home">
+    <div class="row"><button id="ble"></button><button id="lang"></button><button id="snd"></button></div>
+    <p id="status" role="status"></p>
+    <div class="row" id="who"><input id="name" maxlength="12" autocomplete="off"><select id="mins"></select></div>
+  </div>
+  <div class="row"><button id="go" class="go"></button><button id="quit" hidden></button></div>
+  <ul id="scores"></ul>
+  <details id="dbg"><summary id="dbgT"></summary><p id="live"></p><pre id="log"></pre><button id="copy"></button></details>
+</div></div>
+<script id="lib">
+// ---- Protocol layer: no DOM, copy this into your own app ----
+const FTMS_SERVICE  = 0x1826;
+const CROSS_TRAINER = 0x2ace;
+const DOMYOS = {
+  service: '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+  write:   '49535343-8841-43f4-a8d4-ecbe34729bb3',
+  notify:  '49535343-1e4d-4bd9-ba61-23c647249616',
+};
+const STATUS_LENGTH = 26;
+
+// Every command ends with the 8-bit sum of its preceding bytes.
+const frame = (...b) => Uint8Array.from([...b, b.reduce((s, x) => s + x, 0) & 0xff]);
+
+// READ-ONLY: nothing here sets resistance.
+const INIT = [
+  frame(0xf0, 0xc8, 0x01), frame(0xf0, 0xc9), frame(0xf0, 0xa3), frame(0xf0, 0xa4),
+  frame(0xf0, 0xa5), frame(0xf0, 0xab), frame(0xf0, 0xc4, 0x03),
+];
+const POLL = frame(0xf0, 0xac);
+
+// A status packet can arrive whole, or split into BLE notifications of 20 + 6 bytes.
+function makeAssembler(onPacket) {
+  let buf = [];
+  return bytes => {
+    if (bytes[0] === 0xf0 && bytes[1] === 0xbc) buf = [];
+    else if (!buf.length) return;
+    buf.push(...bytes);
+    if (buf.length === STATUS_LENGTH) onPacket(Uint8Array.from(buf));
+    if (buf.length >= STATUS_LENGTH) buf = [];
+  };
+}
+
+function parseDomyos(p) {
+  const u16 = i => (p[i] << 8) | p[i + 1];   // big-endian
+  return {
+    speedKmh: u16(6) / 10, cadence: p[9], kcal: u16(10),
+    distanceKm: u16(12) / 10, resistance: p[14], heartRate: p[18],
+  };
+}
+
+// FTMS Cross Trainer Data: 24-bit flags, then optional little-endian fields.
+function parseCrossTrainer(v) {
+  const flags = v.getUint8(0) | (v.getUint8(1) << 8) | (v.getUint8(2) << 16);
+  const has = bit => (flags >> bit) & 1;
+  const out = {};
+  let i = 3;
+  const u8  = () => v.getUint8(i++);
+  const u16 = () => { const x = v.getUint16(i, true); i += 2; return x; };
+  const s16 = () => { const x = v.getInt16(i, true);  i += 2; return x; };
+  if (!has(0)) out.speedKmh = u16() / 100;   // bit 0 is inverted ("more data")
+  if (has(1)) u16();                         // average speed
+  if (has(2)) { out.distanceKm = (u16() | (u8() << 16)) / 1000; }
+  if (has(3)) { out.cadence = u16(); u16(); }
+  if (has(4)) u16();                         // stride count
+  if (has(5)) { u16(); u16(); }              // elevation gain
+  if (has(6)) { s16(); s16(); }              // inclination, ramp angle
+  if (has(7)) out.resistance = s16() / 10;
+  if (has(8)) out.watts = s16();
+  if (has(9)) s16();                         // average power
+  if (has(10)) { out.kcal = u16(); u16(); u8(); }
+  if (has(11)) out.heartRate = u8();
+  return out;
+}
+</script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem('dragon.' + k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('dragon.' + k, JSON.stringify(v)); } catch {} },
+};
+
+// ---- Tuning: change these to make the game easier or harder ----
+const TUNE = {
+  low: 0.5, high: 1.4,          // effort (1 = own comfortable pace) at the bottom and top of the sky
+  steadyMin: 0.7, steadyMax: 1.3, steadySeconds: 20, glowSeconds: 8,
+  tooFast: 1.5, warmupSeconds: 10, itemEvery: 1.3, travelSeconds: 6, hitRadius: 0.11,
+};
+
+const TEXT = {
+  en: {title:'Dragon flight', intro:'Pedal faster to climb, slower to glide down. A steady rhythm fills the bar and makes your dragon glow!',
+    ble:'Connect cross trainer', off:'Disconnect', lang:'Deutsch', snd:'Sound', name:'Player name', min:'min', go:'Fly!',
+    touch:'No cross trainer: hold the screen (or the up arrow) to climb, let go to sink.', ok:'Connected: ', wait:'Connecting…',
+    noBle:'This page can’t use Bluetooth here. Open it in Chrome on Android from an https address.', lost:'Cross trainer disconnected',
+    unknown:'Connected, but this machine’s language is unknown. Copy the log below.',
+    warm:'Warm-up: pedal at a comfy pace', paused:'Pause', resume:'Keep flying', quit:'Stop', slow:'Easy! Slow down a little', sleep:'Pedal to take off!',
+    nodata:'No data from the cross trainer', glow:'Dragon glow! Double points', end:'Well flown, {n}!', result:'{p} points, {s} stars and {r} rings. Pedal slowly to cool down, then swap and have a drink.',
+    next:'Next flight', data:'Machine data (for grown-ups)', copy:'Copy log', player:'Player'},
+  de: {title:'Drachenflug', intro:'Tritt schneller, um zu steigen, und langsamer, um zu sinken. Ein gleichmäßiger Rhythmus füllt den Balken und lässt deinen Drachen leuchten!',
+    ble:'Crosstrainer verbinden', off:'Trennen', lang:'English', snd:'Ton', name:'Name', min:'Min.', go:'Los geht’s!',
+    touch:'Ohne Crosstrainer: Bildschirm (oder Pfeil hoch) halten zum Steigen, loslassen zum Sinken.', ok:'Verbunden: ', wait:'Verbinde…',
+    noBle:'Bluetooth geht auf dieser Seite nicht. Öffne sie in Chrome auf Android über eine https-Adresse.', lost:'Crosstrainer getrennt',
+    unknown:'Verbunden, aber dieses Gerät wird nicht verstanden. Kopiere unten das Protokoll.',
+    warm:'Aufwärmen: Tritt in deinem Wohlfühltempo', paused:'Pause', resume:'Weiterfliegen', quit:'Beenden', slow:'Ruhig! Etwas langsamer', sleep:'Tritt los zum Abheben!',
+    nodata:'Keine Daten vom Crosstrainer', glow:'Drachenleuchten! Doppelte Punkte', end:'Toll geflogen, {n}!', result:'{p} Punkte, {s} Sterne und {r} Ringe. Locker austreten, dann wechseln und etwas trinken.',
+    next:'Nächster Flug', data:'Gerätedaten (für Erwachsene)', copy:'Protokoll kopieren', player:'Spieler'},
+};
+let lang = store.get('lang', navigator.language.startsWith('de') ? 'de' : 'en');
+let sound = store.get('sound', true), scores = store.get('scores', []);
+const t = k => TEXT[lang][k];
+
+// ---- Input: cross trainer, or touch/keyboard practice ----
+let device = null, metrics = {}, lastData = 0, held = false, simEffort = 0, source = 'cadence', busy = false, lines = [];
+const hex = a => [...a].map(x => x.toString(16).padStart(2, '0')).join(' ');
+const bytesOf = v => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+const online = () => !!device?.gatt.connected;
+const rawEffort = () => online() ? (performance.now() - lastData < 3000 ? metrics[source] || 0 : 0) : simEffort;
+function log(s) {
+  lines.push(new Date().toTimeString().slice(0, 8) + ' ' + s);
+  if (lines.length > 400) lines.shift();
+  if ($('dbg').open) { $('log').textContent = lines.join('\n'); $('log').scrollTop = 1e6; }
+}
+function receive(m) {
+  metrics = {...metrics, ...m}; lastData = performance.now();
+  if ($('dbg').open) $('live').textContent = Object.entries(metrics).map(([k, v]) => k + ' ' + v).join(' · ');
+}
+const send = (ch, d) => ch.properties.writeWithoutResponse ? ch.writeValueWithoutResponse(d) : ch.writeValueWithResponse(d);
+async function listen(ch, fn) {
+  ch.addEventListener('characteristicvaluechanged', e => { log('< ' + hex(bytesOf(e.target.value))); fn(e.target.value); });
+  await ch.startNotifications();
+}
+async function keepAlive(tx) {
+  try { while (online()) { await send(tx, POLL); await sleep(300); } } catch (e) { log('poll: ' + e.message); device?.gatt.disconnect(); }
+}
+let statusKey = 'touch', statusExtra = '';
+const status = (k, extra = '') => { statusKey = k; statusExtra = extra; $('status').textContent = (TEXT.en[k] ? t(k) : k) + extra; };
+async function connect() {
+  if (online()) return device.gatt.disconnect();
+  if (!navigator.bluetooth) return status('noBle');
+  busy = true; $('go').disabled = $('ble').disabled = true;
+  try {
+    const found = await navigator.bluetooth.requestDevice({acceptAllDevices: true, optionalServices: [FTMS_SERVICE, DOMYOS.service]});
+    status('wait'); metrics = {};
+    if (found !== device) found.addEventListener('gattserverdisconnected', () => { log('disconnected'); status('lost'); if (mode === 'play' || mode === 'warm') pause(); labels(); });
+    device = found;
+    const services = await (await device.gatt.connect()).getPrimaryServices();
+    services.forEach(s => log('service ' + s.uuid));
+    const ftms = services.find(s => s.uuid.startsWith('00001826')), own = services.find(s => s.uuid === DOMYOS.service);
+    let ok = false;
+    if (ftms) try { await listen(await ftms.getCharacteristic(CROSS_TRAINER), v => receive(parseCrossTrainer(v))); ok = true; } catch (e) { log('ftms: ' + e.message); }
+    if (!ok && own) {
+      const tx = await own.getCharacteristic(DOMYOS.write), feed = makeAssembler(p => receive(parseDomyos(p)));
+      await listen(await own.getCharacteristic(DOMYOS.notify), v => feed(bytesOf(v)));
+      for (const c of INIT) { await send(tx, c); await sleep(300); }
+      keepAlive(tx); ok = true;
+    }
+    ok ? status('ok', device.name || '') : status('unknown');
+  } catch (e) { log(e.message); if (online()) device.gatt.disconnect(); status(e.name === 'NotFoundError' ? 'touch' : e.message); }
+  busy = false; $('go').disabled = $('ble').disabled = false; labels();
+}
+const press = on => e => { if (e.type.startsWith('key') ? !['ArrowUp', ' '].includes(e.key) || mode === 'home' || mode === 'end' || mode === 'pause' : on && e.target !== $('cv')) return; held = on; if (e.cancelable) e.preventDefault(); };
+addEventListener('pointerdown', press(true)); addEventListener('pointerup', press(false)); addEventListener('pointercancel', press(false));
+addEventListener('keydown', press(true)); addEventListener('keyup', e => { if (['ArrowUp', ' '].includes(e.key)) held = false; });
+addEventListener('contextmenu', e => { if (e.target === $('cv')) e.preventDefault(); });
+
+// ---- Sound ----
+let ac;
+function beep(...notes) {
+  if (!sound || !ac) return;
+  notes.forEach((f, i) => {
+    const o = ac.createOscillator(), g = ac.createGain(), at = ac.currentTime + i * 0.09;
+    o.type = 'triangle'; o.frequency.value = f; g.gain.setValueAtTime(0.15, at); g.gain.exponentialRampToValueAtTime(0.001, at + 0.2);
+    o.connect(g).connect(ac.destination); o.start(at); o.stop(at + 0.2);
+  });
+}
+
+// ---- Game state ----
+let mode = 'home', resumeTo = 'play', wake = null, G;
+const fresh = () => ({time: $('mins').value * 60, alt: 0, ratio: 0, comfy: 55, warm: 0, samples: [], items: [], spawn: 0, n: 0, clock: 0, pts: 0, stars: 0, rings: 0, steady: 0, glow: 0, hurt: 0, pops: []});
+// The flight path drifts slowly so children have time to change pace.
+const path = c => 0.55 + 0.2 * Math.sin(c / 5) + 0.06 * Math.sin(c / 2.3);
+const median = a => [...a].sort((x, y) => x - y)[a.length >> 1];
+
+function update(dt) {
+  simEffort += ((held ? 85 : 22) - simEffort) * dt / 1.8;
+  G.clock += dt;
+  if (mode === 'warm') {
+    if (online()) source = metrics.cadence > 0 ? 'cadence' : 'speedKmh';
+    const e = rawEffort();
+    if (e > 0) { G.warm += dt; if (G.warm > TUNE.warmupSeconds / 2) G.samples.push(e); }
+    G.alt += (0.3 * Math.min(1, G.warm / 5) - G.alt) * dt;
+    if (G.warm >= TUNE.warmupSeconds) { G.comfy = median(G.samples); mode = 'play'; beep(523, 659, 784); }
+    return;
+  }
+  G.ratio += (rawEffort() / G.comfy - G.ratio) * Math.min(1, dt * 3);
+  const goal = clamp((G.ratio - TUNE.low) / (TUNE.high - TUNE.low), 0, 1);
+  G.alt += (goal - G.alt) * Math.min(1, dt * 1.8);
+  G.time -= dt; G.glow = Math.max(0, G.glow - dt); G.hurt = Math.max(0, G.hurt - dt);
+  if (!G.glow) {
+    const steady = G.ratio > TUNE.steadyMin && G.ratio < TUNE.steadyMax;
+    G.steady = clamp(G.steady + (steady ? dt / TUNE.steadySeconds : -dt / 12), 0, 1);
+    if (G.steady >= 1) { G.glow = TUNE.glowSeconds; G.steady = 0; beep(523, 659, 784, 1047); }
+  }
+  G.spawn -= dt;
+  if (G.spawn <= 0 && G.time > 3) {
+    G.spawn = TUNE.itemEvery; G.n++;
+    const y = path(G.clock);
+    G.items.push({x: 1.1, y, kind: G.n % 5 === 0 ? 'ring' : 'star'});
+    if (G.n % 4 === 2) G.items.push({x: 1.1, y: y > 0.55 ? y - 0.42 : y + 0.4, kind: 'storm'});
+  }
+  for (const i of G.items) {
+    const before = i.x;
+    i.x -= dt * 0.85 / TUNE.travelSeconds;
+    const reach = i.kind === 'storm' ? 0.09 : TUNE.hitRadius * (G.glow ? 1.6 : 1);
+    if (before > 0.25 && i.x <= 0.25 && Math.abs(i.y - G.alt) < reach) {
+      i.hit = true;
+      if (i.kind === 'storm') { G.hurt = 1; G.steady *= 0.5; beep(196, 147); continue; }
+      const p = (i.kind === 'ring' ? 50 : 10) * (G.glow ? 2 : 1);
+      G.pts += p; i.kind === 'ring' ? G.rings++ : G.stars++;
+      G.pops.push({y: i.y, p, life: 1}); i.kind === 'ring' ? beep(659, 988) : beep(880);
+    }
+  }
+  G.items = G.items.filter(i => !i.hit && i.x > -0.15);
+  G.pops.forEach(p => p.life -= dt); G.pops = G.pops.filter(p => p.life > 0);
+  if (G.time <= 0) finish();
+}
+
+// ---- Screens ----
+async function start() {
+  ac ??= new (window.AudioContext || window.webkitAudioContext)(); ac.resume();
+  if (mode !== 'pause') { store.set('name', $('name').value); store.set('mins', $('mins').value); G = fresh(); mode = online() ? 'warm' : 'play'; if (mode === 'play') { G.alt = 0.2; simEffort = 35; } }
+  else mode = resumeTo;
+  held = false; document.activeElement?.blur(); labels();
+  try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); } catch {}
+  try { wake = await navigator.wakeLock.request('screen'); } catch {}
+}
+function pause() { if (mode !== 'play' && mode !== 'warm') return; resumeTo = mode; mode = 'pause'; labels(); }
+function leave() { mode = 'home'; G = fresh(); wake?.release?.(); labels(); }
+function finish() {
+  mode = 'end'; wake?.release?.();
+  scores.push({n: $('name').value.trim() || t('player'), p: G.pts}); scores.sort((a, b) => b.p - a.p); scores = scores.slice(0, 5);
+  store.set('scores', scores); beep(523, 659, 784, 1047, 1319); labels();
+}
+function labels() {
+  document.documentElement.lang = lang;
+  const flying = mode === 'play' || mode === 'warm', home = mode === 'home';
+  $('panel').hidden = flying; $('hud').hidden = mode !== 'play'; $('who').hidden = mode === 'pause';
+  $('title').textContent = home ? t('title') : mode === 'pause' ? t('paused') : t('end').replace('{n}', $('name').value.trim() || t('player'));
+  $('text').textContent = home ? t('intro') : mode === 'end' ? t('result').replace('{p}', G.pts).replace('{s}', G.stars).replace('{r}', G.rings) : '';
+  $('ble').textContent = online() ? t('off') : t('ble'); $('lang').textContent = t('lang'); $('snd').textContent = t('snd'); $('snd').setAttribute('aria-pressed', sound);
+  $('name').placeholder = t('name'); $('name').ariaLabel = t('name'); $('mins').ariaLabel = t('min');
+  [...$('mins').options].forEach(o => o.textContent = o.value + ' ' + t('min'));
+  $('go').textContent = mode === 'pause' ? t('resume') : mode === 'end' ? t('next') : t('go');
+  $('quit').hidden = mode !== 'pause'; $('quit').textContent = t('quit'); $('dbgT').textContent = t('data'); $('copy').textContent = t('copy');
+  if (!busy) status(statusKey, statusExtra);
+  $('scores').hidden = mode === 'pause';
+  $('scores').replaceChildren(...scores.map((s, i) => { const li = document.createElement('li'), b = document.createElement('b'); b.textContent = s.p; li.append(`${i + 1}. ${s.n}`, b); return li; }));
+}
+
+// ---- Drawing ----
+const cv = $('cv'), c = cv.getContext('2d');
+let W, H, groundY;
+function size() { const d = Math.min(devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight; cv.width = W * d; cv.height = H * d; c.setTransform(d, 0, 0, d, 0, 0); groundY = H * 0.86; }
+addEventListener('resize', size); size();
+const Y = a => groundY - 34 - a * (groundY - 150);
+const fill = (col, f) => { c.fillStyle = col; c.beginPath(); f(); c.fill(); };
+const blob = (col, x, y, rx, ry = rx, rot = 0) => fill(col, () => c.ellipse(x, y, rx, ry, rot, 0, 7));
+const cloud = (x, y, s, col) => { blob(col, x, y, 50*s, 20*s); blob(col, x - 18*s, y - 14*s, 22*s); blob(col, x + 14*s, y - 20*s, 28*s); };
+const star = (x, y, r, col) => fill(col, () => { for (let i = 0; i < 10; i++) { const a = -Math.PI/2 + i * Math.PI/5, q = i % 2 ? r * 0.48 : r; c.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q); } });
+function hills(col, base, amp, len, off) {
+  fill(col, () => { c.moveTo(0, H); for (let x = 0; x <= W + 12; x += 12) { const u = (x + off) / len; c.lineTo(x, base - amp * (Math.sin(u) + 0.5 * Math.sin(u * 2.1 + 1))); } c.lineTo(W + 12, H); });
+}
+function dragon(x, y, s, flap, tilt) {
+  c.save(); c.translate(x, y); c.scale(s, s); c.rotate(tilt);
+  if (G.glow) { blob('rgba(255,236,130,.35)', 0, 0, 88); blob('rgba(255,236,130,.45)', 0, 0, 66); }
+  const wing = (col, o) => fill(col, () => { c.moveTo(-14 + o, -10); c.quadraticCurveTo(-30 + o, -50 * flap - 12, -62 + o, -58 * flap); c.quadraticCurveTo(-50 + o, -34 * flap, -44 + o, -24 * flap); c.quadraticCurveTo(-30 + o, -26 * flap, -22 + o, -8); c.quadraticCurveTo(-4 + o, -14 * flap, 14 + o, -8); });
+  wing('#b5301c', 14);
+  c.strokeStyle = '#e8472b'; c.lineCap = 'round'; c.lineWidth = 15; c.beginPath(); c.moveTo(-26, 6); c.quadraticCurveTo(-58, 22, -76, 2); c.stroke();
+  fill('#ffd23f', () => { c.moveTo(-72, 8); c.lineTo(-98, -2); c.lineTo(-78, -18); });
+  for (let i = 0; i < 4; i++) fill('#ffd23f', () => { const a = -24 + i * 13; c.moveTo(a - 7, -16); c.lineTo(a, -31); c.lineTo(a + 7, -16); });
+  blob('#b5301c', -12, 24, 9, 12); blob('#b5301c', 14, 24, 9, 12);
+  blob('#e8472b', 0, 2, 38, 24); blob('#ffe3a3', 4, 11, 28, 13);
+  blob('#e8472b', 34, -14, 18, 22, 0.5); blob('#e8472b', 50, -28, 24, 20); blob('#f2694f', 68, -22, 15, 12);
+  fill('#ffd23f', () => { c.moveTo(34, -42); c.lineTo(26, -66); c.lineTo(45, -47); }); fill('#ffd23f', () => { c.moveTo(48, -46); c.lineTo(48, -68); c.lineTo(60, -44); });
+  blob('#fff', 55, -35, 8, 9); blob('#17324d', 57, G.hurt ? -31 : -35, 4, 5); blob('#fff', 58, -37, 1.6); blob('#8c1f10', 76, -25, 2);
+  c.strokeStyle = '#8c1f10'; c.lineWidth = 2.5; c.beginPath(); c.arc(64, -20, 10, 0.3, 1.7); c.stroke();
+  wing('#ff8a3d', 0);
+  c.restore();
+}
+function draw() {
+  const k = G.clock, g = c.createLinearGradient(0, 0, 0, groundY);
+  g.addColorStop(0, '#2fa9dd'); g.addColorStop(1, '#d5f3ee'); c.fillStyle = g; c.fillRect(0, 0, W, H);
+  blob('#fff3b0', W * 0.82, H * 0.2, 54); blob('#ffd23f', W * 0.82, H * 0.2, 40);
+  for (let i = 0; i < 4; i++) cloud(W + 120 - (k * 14 + i * (W + 240) / 4) % (W + 240), H * (0.16 + (i * 37 % 30) / 100), 0.8 + i % 3 * 0.25, '#ffffffcc');
+  hills('#8fcfc4', groundY - 30, 34, 170, k * 12); hills('#5bb58a', groundY - 4, 22, 120, k * 30); hills('#3a9a5c', groundY + 18, 8, 90, k * W * 0.14);
+  const s = clamp(Math.min(W / 800, H / 480), 0.6, 1.5);
+  for (const i of G.items) {
+    const x = i.x * W, y = Y(i.y);
+    if (i.kind === 'star') { star(x, y + 2, 20 * s, '#c98a00'); star(x, y, 18 * s, '#ffd23f'); }
+    else if (i.kind === 'ring') { c.lineWidth = 9 * s; c.strokeStyle = '#17324d'; c.beginPath(); c.ellipse(x, y, 20 * s, 44 * s, 0, 0, 7); c.stroke(); c.lineWidth = 5 * s; c.strokeStyle = '#ff5fa2'; c.stroke(); }
+    else { cloud(x, y, 0.8 * s, '#4a5a78'); fill('#ffd23f', () => { c.moveTo(x, y + 12*s); c.lineTo(x - 12*s, y + 34*s); c.lineTo(x - 1*s, y + 32*s); c.lineTo(x - 7*s, y + 52*s); c.lineTo(x + 13*s, y + 26*s); c.lineTo(x + 3*s, y + 27*s); c.lineTo(x + 10*s, y + 12*s); }); }
+  }
+  const home = mode === 'home' || mode === 'end', shake = G.hurt ? Math.sin(k * 50) * 5 * G.hurt : 0;
+  dragon(W * 0.25 + shake, Y(G.alt) + Math.sin(k * 3) * 4, s * 0.85, 0.65 + 0.45 * Math.sin(k * (5 + 4 * G.ratio)), home ? 0 : clamp((0.55 - G.alt) * 0.25, -0.15, 0.15));
+  c.font = `800 ${28 * s}px "Baloo 2",system-ui`; c.textAlign = 'center';
+  for (const p of G.pops) { c.globalAlpha = p.life; c.lineWidth = 5; c.strokeStyle = '#17324d'; const y = Y(p.y) - 60 * s - (1 - p.life) * 40; c.strokeText('+' + p.p, W * 0.25, y); c.fillStyle = '#fff'; c.fillText('+' + p.p, W * 0.25, y); c.globalAlpha = 1; }
+}
+let prev = 0, msg = '';
+function tick(now) {
+  const dt = Math.min(0.05, (now - prev) / 1000); prev = now;
+  if (mode === 'play' || mode === 'warm') update(dt); else if (mode !== 'pause') G.clock += dt;
+  draw();
+  let m = '';
+  if (mode === 'warm' || mode === 'play') {
+    if (online() && now - lastData > 3000) m = t('nodata');
+    else if (mode === 'warm') m = `${t('warm')} ${Math.ceil(TUNE.warmupSeconds - G.warm)}`;
+    else if (G.ratio > TUNE.tooFast && online()) m = t('slow');
+    else if (G.glow) m = t('glow');
+    else if (G.ratio < 0.3) m = t('sleep');
+  }
+  if (m !== msg) $('msg').textContent = msg = m;
+  if (mode === 'play') {
+    const s = Math.max(0, Math.ceil(G.time)); $('time').textContent = `${s / 60 | 0}:${String(s % 60).padStart(2, '0')}`;
+    $('pts').textContent = G.pts; $('bar').style.width = (G.glow ? G.glow / TUNE.glowSeconds : G.steady) * 100 + '%';
+  }
+  requestAnimationFrame(tick);
+}
+
+$('mins').replaceChildren(...[1, 2, 3, 5].map(m => new Option(m, m))); $('mins').value = store.get('mins', '2'); $('name').value = store.get('name', '');
+$('go').onclick = start; $('quit').onclick = leave; $('pause').onclick = pause; $('ble').onclick = connect;
+$('lang').onclick = () => { lang = lang === 'de' ? 'en' : 'de'; store.set('lang', lang); labels(); };
+$('snd').onclick = () => { sound = !sound; store.set('sound', sound); labels(); };
+$('dbg').ontoggle = () => { $('log').textContent = lines.join('\n'); };
+$('copy').onclick = () => navigator.clipboard.writeText(lines.join('\n')).then(() => $('copy').textContent = 'OK', () => {});
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+G = fresh(); G.alt = 0.75; labels(); requestAnimationFrame(tick);
+}
+</script>
+</body>
+</html>
