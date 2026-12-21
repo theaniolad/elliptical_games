@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Dragon flight</title>
-<meta name="claude:search" content="A pedal-powered arcade game for children. Players steer an orange dragon up and down by pedalling a cross trainer faster or slower, collecting stars and flying through rings in short rounds. It also works by touch or keyboard. Bright illustrated sky, green hills, English and German. Also called an exergame or fitness game.">
+<meta name="claude:search" content="A pedal-powered arcade game for children. Players steer an orange dragon up and down by pedalling a cross trainer faster or slower, read over Bluetooth or by a camera following a coloured marker, collecting stars and flying through rings in short rounds. It also works by touch or keyboard. Bright illustrated sky, green hills, English and German. Also called an exergame or fitness game.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap">
 <style>
@@ -27,6 +27,9 @@ h1{font-size:clamp(30px,7vw,44px);line-height:1.05;margin:0 0 6px}p{margin:6px 0
 .row{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0}.row>*{flex:1 1 130px}
 #scores{margin:8px 0;padding:0;list-style:none}#scores li{display:flex;justify-content:space-between;border-top:2px solid #17324d33;padding:3px 0}
 pre{background:#17324d;color:#fff;font:13px/1.4 monospace;height:150px;overflow:auto;padding:8px;border-radius:10px;white-space:pre-wrap;word-break:break-all;user-select:text;-webkit-user-select:text}
+#camView{position:relative;width:min(320px,100%);margin:8px auto;border:3px solid var(--ink);border-radius:12px;overflow:hidden;background:#000;line-height:0}
+#camView video,#camView canvas{width:100%;height:auto}#camView canvas{position:absolute;inset:0;height:100%;cursor:crosshair}
+#camHint{font-size:15px}
 #ver{font-size:13px;opacity:.7;margin:8px 0 0}
 summary{min-height:44px;padding-top:10px;cursor:pointer}
 [hidden]{display:none!important}
@@ -39,7 +42,13 @@ summary{min-height:44px;padding-top:10px;cursor:pointer}
 <div id="panel"><div id="card">
   <h1 id="title"></h1><p id="text"></p>
   <div id="home">
-    <div class="row"><button id="ble"></button><button id="lang"></button><button id="snd"></button></div>
+    <div class="row"><button id="ble"></button><button id="cam"></button></div>
+    <div id="camBox" hidden>
+      <div id="camView"><video id="vid" playsinline muted></video><canvas id="ov"></canvas></div>
+      <p id="camHint"></p>
+      <select id="camSel" hidden></select>
+    </div>
+    <div class="row"><button id="lang"></button><button id="snd"></button></div>
     <p id="status" role="status"></p>
     <div class="row" id="who"><input id="name" maxlength="12" autocomplete="off"><select id="mins"></select></div>
   </div>
@@ -151,7 +160,8 @@ const TUNE = {
   low: 0.5, high: 1.4,          // effort (1 = own comfortable pace) at the bottom and top of the sky
   steadyMin: 0.7, steadyMax: 1.3, steadySeconds: 20, glowSeconds: 8,
   tooFast: 1.5, warmupSeconds: 10,
-  react: 0.12, follow: 0.25,    // seconds to catch up with pedalling and to reach the new height (smaller = snappier)
+  react: 0.12, follow: 0.25,
+  colourTolerance: 0.05, minMarkerPixels: 6, jitter: 0.003,   // camera marker tracking    // seconds to catch up with pedalling and to reach the new height (smaller = snappier)
   itemEvery: 1.3, travelSeconds: 6, hitRadius: 0.11,
 };
 
@@ -162,6 +172,8 @@ const TEXT = {
     noBle:'This page can’t use Bluetooth here. Open it in Chrome on Android from an https address.', lost:'Cross trainer disconnected',
     unknown:'Connected, but this machine’s language is unknown. Copy the log below.',
     warm:'Warm-up: pedal at a comfy pace', paused:'Pause', resume:'Keep flying', quit:'Stop', slow:'Easy! Slow down a little', sleep:'Pedal to take off!',
+    cam:'Use camera', camOff:'Camera off', camAsk:'Starting camera…', noCam:'No camera available here. Open the game from its https address (not inside the Claude app).',
+    camHint:'Tap the yellow marker in the picture to teach the game its colour.', seen:'Marker found ✓', lost2:'Marker not found', noMark:'Camera can’t see the yellow marker',
     nodata:'No data from the cross trainer', glow:'Dragon glow! Double points', end:'Well flown, {n}!', result:'{p} points, {s} stars and {r} rings. Pedal slowly to cool down, then swap and have a drink.',
     next:'Next flight', data:'Machine data (for grown-ups)', copy:'Copy log', player:'Player'},
   de: {title:'Drachenflug', intro:'Tritt schneller, um zu steigen, und langsamer, um zu sinken. Ein gleichmäßiger Rhythmus füllt den Balken und lässt deinen Drachen leuchten!',
@@ -170,6 +182,8 @@ const TEXT = {
     noBle:'Bluetooth geht auf dieser Seite nicht. Öffne sie in Chrome auf Android über eine https-Adresse.', lost:'Crosstrainer getrennt',
     unknown:'Verbunden, aber dieses Gerät wird nicht verstanden. Kopiere unten das Protokoll.',
     warm:'Aufwärmen: Tritt in deinem Wohlfühltempo', paused:'Pause', resume:'Weiterfliegen', quit:'Beenden', slow:'Ruhig! Etwas langsamer', sleep:'Tritt los zum Abheben!',
+    cam:'Kamera verwenden', camOff:'Kamera aus', camAsk:'Kamera startet…', noCam:'Keine Kamera verfügbar. Öffne das Spiel über seine https-Adresse (nicht in der Claude-App).',
+    camHint:'Tippe im Bild auf die gelbe Markierung, damit das Spiel ihre Farbe lernt.', seen:'Markierung erkannt ✓', lost2:'Markierung nicht gefunden', noMark:'Die Kamera sieht die gelbe Markierung nicht',
     nodata:'Keine Daten vom Crosstrainer', glow:'Drachenleuchten! Doppelte Punkte', end:'Toll geflogen, {n}!', result:'{p} Punkte, {s} Sterne und {r} Ringe. Locker austreten, dann wechseln und etwas trinken.',
     next:'Nächster Flug', data:'Gerätedaten (für Erwachsene)', copy:'Protokoll kopieren', player:'Spieler'},
 };
@@ -182,7 +196,90 @@ let device = null, metrics = {}, lastData = 0, held = false, simEffort = 0, sour
 const hex = a => [...a].map(x => x.toString(16).padStart(2, '0')).join(' ');
 const bytesOf = v => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
 const online = () => !!device?.gatt.connected;
-const rawEffort = () => online() ? (performance.now() - lastData < 3000 ? metrics[source] || 0 : 0) : simEffort;
+const live = () => online() || !!cam;
+const rawEffort = () => cam ? (performance.now() - camSeen < 600 ? camEffort : 0)
+  : online() ? (performance.now() - lastData < 3000 ? metrics[source] || 0 : 0) : simEffort;
+
+// ---- Camera: follow a coloured marker on the cross trainer's arm ----
+let cam = null, camEffort = 0, camSeen = 0, camPos = null, hist = [], turns = [], ext = null, dir = 0;
+let target = store.get('camColour', [230, 200, 40]);
+const SW = 160, SH = 120, small = document.createElement('canvas');
+small.width = SW; small.height = SH;
+const sx = small.getContext('2d', {willReadFrequently: true});
+async function camera(deviceId) {
+  if (cam && !deviceId) { cam.getTracks().forEach(k => k.stop()); cam = null; $('camBox').hidden = true; status('touch'); labels(); return; }
+  if (!navigator.mediaDevices?.getUserMedia) return status('noCam');
+  cam?.getTracks().forEach(k => k.stop());
+  status('camAsk');
+  try {
+    cam = await navigator.mediaDevices.getUserMedia({audio: false, video: {
+      ...(deviceId ? {deviceId: {exact: deviceId}} : {facingMode: 'environment'}),
+      width: {ideal: 640}, height: {ideal: 480}, frameRate: {ideal: 60}}});
+    $('vid').srcObject = cam; await $('vid').play();
+    $('camBox').hidden = false; hist = []; turns = []; ext = null;
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    const now = cam.getVideoTracks()[0].getSettings().deviceId;
+    $('camSel').replaceChildren(...cams.map((d, i) => new Option(d.label || 'Camera ' + (i + 1), d.deviceId, false, d.deviceId === now)));
+    $('camSel').hidden = cams.length < 2;
+    status(''); log('camera ' + (cam.getVideoTracks()[0].label || '') + ' ' + JSON.stringify(cam.getVideoTracks()[0].getSettings().frameRate || ''));
+  } catch (e) { log('camera: ' + e.message); cam = null; status('noCam'); }
+  labels();
+}
+function track(now) {
+  requestAnimationFrame(track);
+  const v = $('vid');
+  if (!cam || v.readyState < 2) return;
+  sx.drawImage(v, 0, 0, SW, SH);
+  const d = sx.getImageData(0, 0, SW, SH).data, [tr, tg, tb] = target, ts = tr + tg + tb + 1, tol = TUNE.colourTolerance ** 2;
+  let n = 0, X = 0, Y = 0;
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    const s = d[i] + d[i + 1] + d[i + 2] + 1;
+    if (s < 90) continue;
+    const a = d[i] / s - tr / ts, b = d[i + 1] / s - tg / ts;
+    if (a * a + b * b < tol && Math.abs(s - ts) < 330) { n++; X += p % SW; Y += p / SW | 0; }
+  }
+  camPos = null;
+  if (n >= TUNE.minMarkerPixels) {
+    camPos = [X / n / SW, Y / n / SH]; camSeen = now;
+    const last = hist[hist.length - 1];
+    if (!last || Math.hypot(camPos[0] - last[1], camPos[1] - last[2]) > TUNE.jitter) hist.push([now, ...camPos]);
+  }
+  hist = hist.filter(q => now - q[0] < 3000);
+  // Find the arm's main direction and its turning points, to measure half a stroke.
+  if (camPos && hist.length > 5) {
+    const xs = hist.map(q => q[1]), ys = hist.map(q => q[2]);
+    const ax = Math.max(...xs) - Math.min(...xs) >= Math.max(...ys) - Math.min(...ys) ? 0 : 1, val = camPos[ax];
+    if (ext === null) ext = val;
+    if (dir >= 0 && val > ext) ext = val; else if (dir <= 0 && val < ext) ext = val;
+    if (dir >= 0 && val < ext - 0.02) { turns.push(now); dir = -1; ext = val; }
+    else if (dir <= 0 && val > ext + 0.02) { turns.push(now); dir = 1; ext = val; }
+    turns = turns.filter(x => now - x < 4000);
+  }
+  // Averaging over exactly half a stroke cancels the slow-down at each end of the stroke.
+  const gaps = turns.slice(1).map((x, i) => x - turns[i]).slice(-3).sort((a, b) => a - b);
+  const win = gaps.length && now - turns[turns.length - 1] < 2000 ? clamp(gaps[gaps.length >> 1], 250, 1200) : 750;
+  const recent = hist.filter(q => now - q[0] <= win);
+  let path = 0;
+  for (let i = 1; i < recent.length; i++) path += Math.hypot(recent[i][1] - recent[i - 1][1], recent[i][2] - recent[i - 1][2]);
+  camEffort = now - camSeen < 600 ? path / (win / 1000) * 100 : 0;
+  if (!$('camBox').hidden && !$('panel').hidden) {
+    const o = $('ov'), c = o.getContext('2d');
+    if (o.width !== v.videoWidth) { o.width = v.videoWidth; o.height = v.videoHeight; }
+    c.clearRect(0, 0, o.width, o.height);
+    for (const q of hist.slice(-40)) { c.fillStyle = 'rgba(255,210,63,.6)'; c.beginPath(); c.arc(q[1] * o.width, q[2] * o.height, 4, 0, 7); c.fill(); }
+    if (camPos) { c.lineWidth = 5; c.strokeStyle = '#e8472b'; c.beginPath(); c.arc(camPos[0] * o.width, camPos[1] * o.height, 22, 0, 7); c.stroke(); }
+    const msg = (camPos ? t('seen') : t('lost2')) + (camPos ? ' · ' + Math.round(camEffort) : '');
+    if ($('camHint').dataset.m !== msg && now - (+$('camHint').dataset.t || 0) > 250) { $('camHint').textContent = t('camHint') + ' ' + msg; $('camHint').dataset.m = msg; $('camHint').dataset.t = now; }
+  }
+}
+requestAnimationFrame(track);
+$('ov').addEventListener('pointerdown', e => {
+  const r = e.target.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * SW | 0, y = (e.clientY - r.top) / r.height * SH | 0;
+  const d = sx.getImageData(clamp(x - 1, 0, SW - 3), clamp(y - 1, 0, SH - 3), 3, 3).data, sum = [0, 0, 0];
+  for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) sum[k] += d[i + k] / 9;
+  target = sum.map(Math.round); store.set('camColour', target); hist = []; turns = []; ext = null;
+  log('marker colour ' + target.join(','));
+});
 function log(s) {
   lines.push(new Date().toTimeString().slice(0, 8) + ' ' + s);
   if (lines.length > 400) lines.shift();
@@ -304,7 +401,7 @@ function update(dt) {
 // ---- Screens ----
 async function start() {
   ac ??= new (window.AudioContext || window.webkitAudioContext)(); ac.resume();
-  if (mode !== 'pause') { store.set('name', $('name').value); store.set('mins', $('mins').value); G = fresh(); mode = online() ? 'warm' : 'play'; if (mode === 'play') { G.alt = 0.2; simEffort = 35; } }
+  if (mode !== 'pause') { store.set('name', $('name').value); store.set('mins', $('mins').value); G = fresh(); mode = live() ? 'warm' : 'play'; if (mode === 'play') { G.alt = 0.2; simEffort = 35; } }
   else mode = resumeTo;
   held = false; document.activeElement?.blur(); labels();
   try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); } catch {}
@@ -323,7 +420,7 @@ function labels() {
   $('panel').hidden = flying; $('hud').hidden = mode !== 'play'; $('who').hidden = mode === 'pause';
   $('title').textContent = home ? t('title') : mode === 'pause' ? t('paused') : t('end').replace('{n}', $('name').value.trim() || t('player'));
   $('text').textContent = home ? t('intro') : mode === 'end' ? t('result').replace('{p}', G.pts).replace('{s}', G.stars).replace('{r}', G.rings) : '';
-  $('ble').textContent = online() ? t('off') : t('ble'); $('lang').textContent = t('lang'); $('snd').textContent = t('snd'); $('snd').setAttribute('aria-pressed', sound);
+  $('ble').textContent = online() ? t('off') : t('ble'); $('cam').textContent = cam ? t('camOff') : t('cam'); $('lang').textContent = t('lang'); $('snd').textContent = t('snd'); $('snd').setAttribute('aria-pressed', sound);
   $('name').placeholder = t('name'); $('name').ariaLabel = t('name'); $('mins').ariaLabel = t('min');
   [...$('mins').options].forEach(o => o.textContent = o.value + ' ' + t('min'));
   $('go').textContent = mode === 'pause' ? t('resume') : mode === 'end' ? t('next') : t('go');
@@ -390,9 +487,10 @@ function tick(now) {
   draw();
   let m = '';
   if (mode === 'warm' || mode === 'play') {
-    if (online() && now - lastData > 3000) m = t('nodata');
+    if (cam && now - camSeen > 1000) m = t('noMark');
+    else if (!cam && online() && now - lastData > 3000) m = t('nodata');
     else if (mode === 'warm') m = rawEffort() > 0 ? `${t('warm')} ${Math.ceil(TUNE.warmupSeconds - G.warm)}` : t('sleep');
-    else if (G.ratio > TUNE.tooFast && online()) m = t('slow');
+    else if (G.ratio > TUNE.tooFast && live()) m = t('slow');
     else if (G.glow) m = t('glow');
     else if (G.ratio < 0.3) m = t('sleep');
   }
@@ -405,7 +503,7 @@ function tick(now) {
 }
 
 $('mins').replaceChildren(...[1, 2, 3, 5].map(m => new Option(m, m))); $('mins').value = store.get('mins', '2'); $('name').value = store.get('name', '');
-$('go').onclick = start; $('quit').onclick = leave; $('pause').onclick = pause; $('ble').onclick = connect;
+$('go').onclick = start; $('quit').onclick = leave; $('pause').onclick = pause; $('ble').onclick = connect; $('cam').onclick = () => camera(); $('camSel').onchange = e => camera(e.target.value);
 $('lang').onclick = () => { lang = lang === 'de' ? 'en' : 'de'; store.set('lang', lang); labels(); };
 $('snd').onclick = () => { sound = !sound; store.set('sound', sound); labels(); };
 $('dbg').ontoggle = () => { $('log').textContent = lines.join('\n'); };
