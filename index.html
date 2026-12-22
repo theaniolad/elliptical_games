@@ -168,7 +168,7 @@ const TUNE = {
   pllPhase: 4, pllFreq: 1,
   powerEvery: 9, powerSeconds: 10,                              // a power-up about every 9th item, lasting 10 s
   fireCovered: 0.3, fireDelay: 0.12, fireEvery: 0.35,           // pink fire marker: covered below 30% of its usual size for 0.12 s                                     // how fast the rpm tracker follows (higher = faster, noisier)    // seconds to catch up with pedalling and to reach the new height (smaller = snappier)
-  itemEvery: 1.3, travelSeconds: 6, hitRadius: 0.11,
+  itemEvery: 1.3, travelSeconds: 6, hitRadius: 0.17, itemSize: 1.6,
 };
 
 const TEXT = {
@@ -589,9 +589,10 @@ function draw() {
   const s = clamp(Math.min(W / 800, H / 480), 0.6, 1.5);
   for (const i of G.items) {
     const x = i.x * W, y = Y(i.y);
-    if (i.kind === 'power') power(i.p, x, y + Math.sin(k * 4 + i.x * 9) * 5 * s, s);
-    else if (i.kind === 'star') { star(x, y + 2, 20 * s, '#c98a00'); star(x, y, 18 * s, '#ffd23f'); }
-    else if (i.kind === 'ring') { c.lineWidth = 9 * s; c.strokeStyle = '#17324d'; c.beginPath(); c.ellipse(x, y, 20 * s, 44 * s, 0, 0, 7); c.stroke(); c.lineWidth = 5 * s; c.strokeStyle = '#ff5fa2'; c.stroke(); }
+    const z = s * TUNE.itemSize;
+    if (i.kind === 'power') power(i.p, x, y + Math.sin(k * 4 + i.x * 9) * 5 * s, z);
+    else if (i.kind === 'star') { star(x, y + 3 * z / s, 20 * z, '#c98a00'); star(x, y, 18 * z, '#ffd23f'); }
+    else if (i.kind === 'ring') { c.lineWidth = 9 * z; c.strokeStyle = '#17324d'; c.beginPath(); c.ellipse(x, y, 20 * z, 44 * z, 0, 0, 7); c.stroke(); c.lineWidth = 5 * z; c.strokeStyle = '#ff5fa2'; c.stroke(); }
     else { cloud(x, y, 0.8 * s, '#4a5a78'); blob('#fff', x - 12 * s, y - 8 * s, 6 * s); blob('#fff', x + 8 * s, y - 8 * s, 6 * s); blob('#17324d', x - 10 * s, y - 7 * s, 3 * s); blob('#17324d', x + 10 * s, y - 7 * s, 3 * s); c.strokeStyle = '#17324d'; c.lineWidth = 3 * s; c.beginPath(); c.moveTo(x - 20 * s, y - 19 * s); c.lineTo(x - 6 * s, y - 13 * s); c.moveTo(x + 18 * s, y - 19 * s); c.lineTo(x + 4 * s, y - 13 * s); c.stroke(); fill('#ffd23f', () => { c.moveTo(x, y + 12*s); c.lineTo(x - 12*s, y + 34*s); c.lineTo(x - 1*s, y + 32*s); c.lineTo(x - 7*s, y + 52*s); c.lineTo(x + 13*s, y + 26*s); c.lineTo(x + 3*s, y + 27*s); c.lineTo(x + 10*s, y + 12*s); }); }
   }
   const home = mode === 'home' || mode === 'end', shake = G.hurt ? Math.sin(k * 50) * 5 * G.hurt : 0;
