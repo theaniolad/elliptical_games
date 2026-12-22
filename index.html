@@ -211,7 +211,7 @@ const rawEffort = () => cam ? (performance.now() - camSeen < 600 ? camEffort : 0
 let cam = null, camEffort = 0, camSeen = 0, camPos = null, hist = [], turns = [], ext = null, dir = 1;
 let target = store.get('camColour', [230, 200, 40]);
 let line = store.get('camLine', null), picking = null, bg = null, rpm = 0;
-const pink = {colour: store.get('camPink', [235, 70, 150]), n: 0, ref: 0, covered: 0, fire: false, teach: false, x: 0, y: 0};
+const pink = {colour: store.get('camPink', [235, 70, 150]), n: 0, ref: 0, refs: new Float32Array(12), covered: 0, fire: false, teach: false, x: 0, y: 0};
 const pll = {phase: 0, f: 0.5, last: null, amp: 0, moved: 0};
 const SW = 240, SH = 180, small = document.createElement('canvas');
 small.width = SW; small.height = SH;
@@ -287,7 +287,10 @@ function track(now) {
     }
     pink.n = n;
     if (n) { pink.x = X / n / SW; pink.y = Y / n / SH; }
-    pink.ref = Math.max(n, pink.ref - 0.02);           // usual visible size, slowly forgotten
+    // Its usual size depends on where the arm is (angle, distance, light), so remember it per arm position.
+    const bin = camPos ? clamp(Math.floor(camPos[0] * 12), 0, 11) : -1;
+    if (bin >= 0) pink.refs[bin] = Math.max(n, pink.refs[bin] - 0.02);
+    pink.ref = bin >= 0 ? pink.refs[bin] : Math.max(...pink.refs);
     const known = pink.ref >= TUNE.minMarkerPixels * 2, hidden = known && n < pink.ref * TUNE.fireCovered;
     pink.covered = hidden ? pink.covered || now : 0;
     pink.fire = hidden && now - pink.covered > TUNE.fireDelay * 1000;
@@ -331,7 +334,7 @@ function track(now) {
     if (picking?.length) { c.fillStyle = '#e8472b'; c.beginPath(); c.arc(picking[0][0] * o.width, picking[0][1] * o.height, 8, 0, 7); c.fill(); }
     if (pink.n) { c.lineWidth = 4; c.strokeStyle = '#ff5fa2'; c.strokeRect(pink.x * o.width - 18, pink.y * o.height - 18, 36, 36); }
     if (camPos) { c.lineWidth = 5; c.strokeStyle = '#e8472b'; c.beginPath(); c.arc(camPos[0] * o.width, camPos[1] * o.height, 22, 0, 7); c.stroke(); }
-    const fireMsg = pink.ref >= TUNE.minMarkerPixels * 2 ? ' · ' + t(pink.fire ? 'pinkOff' : 'pinkOn') : '';
+    const fireMsg = Math.max(...pink.refs) >= TUNE.minMarkerPixels * 2 ? ' · ' + t(pink.fire ? 'pinkOff' : 'pinkOn') : '';
     const msg = picking || pink.teach ? '' : (camPos ? t(line ? 'armSeen' : 'seen') : t(line ? 'armLost' : 'lost2')) + (camPos && rpm ? ` · ${Math.round(rpm)} ${t('rpm')}` : '');
     const full = msg + fireMsg;
     if ($('camHint').dataset.m !== full && now - (+$('camHint').dataset.t || 0) > 250) { $('camHint').textContent = (pink.teach ? t('tapPink') : picking ? t(picking.length ? 'tap2' : 'tap1') : t(line ? 'pathHint' : 'camHint')) + ' ' + msg + (pink.teach || picking ? '' : fireMsg); $('camHint').dataset.m = full; $('camHint').dataset.t = now; }
@@ -351,7 +354,7 @@ $('ov').addEventListener('pointerdown', e => {
   if (pink.teach) {
     const q = sx.getImageData(clamp(x - 1, 0, SW - 3), clamp(y - 1, 0, SH - 3), 3, 3).data, sum = [0, 0, 0];
     for (let i = 0; i < q.length; i += 4) for (let k = 0; k < 3; k++) sum[k] += q[i + k] / 9;
-    pink.colour = sum.map(Math.round); pink.ref = 0; pink.teach = false; store.set('camPink', pink.colour);
+    pink.colour = sum.map(Math.round); pink.ref = 0; pink.refs.fill(0); pink.teach = false; store.set('camPink', pink.colour);
     log('fire colour ' + pink.colour.join(',')); $('camHint').dataset.m = '?'; return;
   }
   if (picking) {
