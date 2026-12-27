@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Dragon flight</title>
-<meta name="claude:search" content="A pedal-powered arcade game for children. Players steer an orange dragon up and down by pedalling a cross trainer faster or slower, read over Bluetooth or by a camera following the machine's arm or a coloured marker, collecting stars, flying through rings and breathing fire at storm clouds in short rounds. It also works by touch or keyboard. Bright illustrated sky, green hills, English and German. Also called an exergame or fitness game.">
+<meta name="claude:search" content="A pedal-powered arcade game for children. Players steer an orange dragon up and down by pedalling a cross trainer or rowing faster or slower, read over Bluetooth or by a camera following the machine's arm or a coloured marker, collecting stars, flying through rings and breathing fire at storm clouds in short rounds. It also works by touch or keyboard. Bright illustrated sky, green hills, English and German. Also called an exergame or fitness game.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap">
 <style>
@@ -63,6 +63,7 @@ summary{min-height:44px;padding-top:10px;cursor:pointer}
 // ---- Protocol layer: no DOM, copy this into your own app ----
 const FTMS_SERVICE  = 0x1826;
 const CROSS_TRAINER = 0x2ace;
+const ROWER = 0x2ad1;
 const DOMYOS = {
   service: '49535343-fe7d-4ae5-8fa9-9fafd205e455',
   write:   '49535343-8841-43f4-a8d4-ecbe34729bb3',
@@ -124,6 +125,27 @@ function parseDomyos(p) {
 }
 
 // FTMS Cross Trainer Data: 24-bit flags, then optional little-endian fields.
+// FTMS Rower Data: 16-bit flags, then optional little-endian fields.
+// Stroke rate is reported as cadence, so the game steers by strokes per minute.
+function parseRower(v) {
+  const flags = v.getUint16(0, true), has = bit => (flags >> bit) & 1, out = {};
+  let i = 2;
+  const u8 = () => v.getUint8(i++);
+  const u16 = () => { const x = v.getUint16(i, true); i += 2; return x; };
+  const s16 = () => { const x = v.getInt16(i, true); i += 2; return x; };
+  if (!has(0)) { out.cadence = u8() / 2; out.strokes = u16(); }   // bit 0 is inverted ("more data")
+  if (has(1)) u8();                                                // average stroke rate
+  if (has(2)) out.distanceKm = (u16() | (u8() << 16)) / 1000;
+  if (has(3)) out.pace500 = u16();                                 // seconds per 500 m
+  if (has(4)) u16();                                               // average pace
+  if (has(5)) out.watts = s16();
+  if (has(6)) s16();                                               // average power
+  if (has(7)) out.resistance = s16();
+  if (has(8)) { out.kcal = u16(); u16(); u8(); }
+  if (has(9)) out.heartRate = u8();
+  return out;
+}
+
 function parseCrossTrainer(v) {
   const flags = v.getUint8(0) | (v.getUint8(1) << 8) | (v.getUint8(2) << 16);
   const has = bit => (flags >> bit) & 1;
@@ -173,26 +195,26 @@ const TUNE = {
 
 const TEXT = {
   en: {title:'Dragon flight', intro:'Pedal faster to climb, slower to glide down. A steady rhythm fills the bar and makes your dragon glow!',
-    ble:'Connect cross trainer', off:'Disconnect', lang:'Deutsch', snd:'Sound', name:'Player name', min:'min', go:'Fly!',
+    ble:'Connect machine', off:'Disconnect', lang:'Deutsch', snd:'Sound', name:'Player name', min:'min', go:'Fly!',
     touch:'No cross trainer: hold the screen (or the up arrow) to climb, let go to sink.', ok:'Connected: ', wait:'Connecting…',
-    noBle:'This page can’t use Bluetooth here. Open it in Chrome on Android from an https address.', lost:'Cross trainer disconnected',
+    noBle:'This page can’t use Bluetooth here. Open it in Chrome on Android from an https address.', lost:'Machine disconnected',
     unknown:'Connected, but this machine’s language is unknown. Copy the log below.',
     warm:'Warm-up: pedal at a comfy pace', paused:'Pause', resume:'Keep flying', quit:'Stop', slow:'Easy! Slow down a little', sleep:'Pedal to take off!',
     cam:'Use camera', camOff:'Camera off', camAsk:'Starting camera…', noCam:'No camera available here. Open the game from its https address (not inside the Claude app).',
     camHint:'Tap the yellow marker in the picture to teach the game its colour.', pathHint:'Watching the black arm along the red line.', fire:'Fire', shield:'Shield!', magnet:'Magnet!', triple:'Triple fire!', blocked:'Blocked!', teachPink:'Teach fire colour', tapPink:'Tap the pink fire marker in the picture.', pinkOn:'Fire marker visible', pinkOff:'Fire marker covered: FIRE!', pinkNone:'Fire marker not found', setPath:'Set arm path', usePath:'Use marker instead',
     tap1:'Tap where the arm is at its FRONT end.', tap2:'Now tap where it is at its BACK end.', rpm:'rpm', seen:'Marker found ✓', armSeen:'Arm found ✓', armLost:'Arm not found', lost2:'Marker not found', noMark:'Camera can’t see the yellow marker',
-    nodata:'No data from the cross trainer', glow:'Dragon glow! Double points', end:'Well flown, {n}!', result:'{p} points, {s} stars, {r} rings and {b} storm clouds. Pedal slowly to cool down, then swap and have a drink.',
+    nodata:'No data from the machine', glow:'Dragon glow! Double points', end:'Well flown, {n}!', result:'{p} points, {s} stars, {r} rings and {b} storm clouds. Pedal slowly to cool down, then swap and have a drink.',
     next:'Next flight', data:'Machine data (for grown-ups)', copy:'Copy log', player:'Player'},
   de: {title:'Drachenflug', intro:'Tritt schneller, um zu steigen, und langsamer, um zu sinken. Ein gleichmäßiger Rhythmus füllt den Balken und lässt deinen Drachen leuchten!',
-    ble:'Crosstrainer verbinden', off:'Trennen', lang:'English', snd:'Ton', name:'Name', min:'Min.', go:'Los geht’s!',
+    ble:'Gerät verbinden', off:'Trennen', lang:'English', snd:'Ton', name:'Name', min:'Min.', go:'Los geht’s!',
     touch:'Ohne Crosstrainer: Bildschirm (oder Pfeil hoch) halten zum Steigen, loslassen zum Sinken.', ok:'Verbunden: ', wait:'Verbinde…',
-    noBle:'Bluetooth geht auf dieser Seite nicht. Öffne sie in Chrome auf Android über eine https-Adresse.', lost:'Crosstrainer getrennt',
+    noBle:'Bluetooth geht auf dieser Seite nicht. Öffne sie in Chrome auf Android über eine https-Adresse.', lost:'Gerät getrennt',
     unknown:'Verbunden, aber dieses Gerät wird nicht verstanden. Kopiere unten das Protokoll.',
     warm:'Aufwärmen: Tritt in deinem Wohlfühltempo', paused:'Pause', resume:'Weiterfliegen', quit:'Beenden', slow:'Ruhig! Etwas langsamer', sleep:'Tritt los zum Abheben!',
     cam:'Kamera verwenden', camOff:'Kamera aus', camAsk:'Kamera startet…', noCam:'Keine Kamera verfügbar. Öffne das Spiel über seine https-Adresse (nicht in der Claude-App).',
     camHint:'Tippe im Bild auf die gelbe Markierung, damit das Spiel ihre Farbe lernt.', pathHint:'Beobachte den schwarzen Arm entlang der roten Linie.', fire:'Feuer', shield:'Schild!', magnet:'Magnet!', triple:'Dreifachfeuer!', blocked:'Abgewehrt!', teachPink:'Feuerfarbe lernen', tapPink:'Tippe im Bild auf die pinke Feuer-Markierung.', pinkOn:'Feuer-Markierung sichtbar', pinkOff:'Feuer-Markierung verdeckt: FEUER!', pinkNone:'Feuer-Markierung nicht gefunden', setPath:'Armweg festlegen', usePath:'Lieber Markierung',
     tap1:'Tippe auf die Stelle, wo der Arm ganz VORNE ist.', tap2:'Jetzt dort, wo er ganz HINTEN ist.', rpm:'U/min', seen:'Markierung erkannt ✓', armSeen:'Arm erkannt ✓', armLost:'Arm nicht gefunden', lost2:'Markierung nicht gefunden', noMark:'Die Kamera sieht die gelbe Markierung nicht',
-    nodata:'Keine Daten vom Crosstrainer', glow:'Drachenleuchten! Doppelte Punkte', end:'Toll geflogen, {n}!', result:'{p} Punkte, {s} Sterne, {r} Ringe und {b} Gewitterwolken. Locker austreten, dann wechseln und etwas trinken.',
+    nodata:'Keine Daten vom Gerät', glow:'Drachenleuchten! Doppelte Punkte', end:'Toll geflogen, {n}!', result:'{p} Punkte, {s} Sterne, {r} Ringe und {b} Gewitterwolken. Locker austreten, dann wechseln und etwas trinken.',
     next:'Nächster Flug', data:'Gerätedaten (für Erwachsene)', copy:'Protokoll kopieren', player:'Spieler'},
 };
 let lang = store.get('lang', navigator.language.startsWith('de') ? 'de' : 'en');
@@ -410,7 +432,8 @@ async function connect() {
     services.forEach(s => log('service ' + s.uuid));
     const ftms = services.find(s => s.uuid.startsWith('00001826')), own = services.find(s => s.uuid === DOMYOS.service);
     let ok = false;
-    if (ftms) try { await listen(await ftms.getCharacteristic(CROSS_TRAINER), v => receive(parseCrossTrainer(v))); ok = true; } catch (e) { log('ftms: ' + e.message); }
+    if (ftms) try { await listen(await ftms.getCharacteristic(CROSS_TRAINER), v => receive(parseCrossTrainer(v))); ok = true; } catch (e) { log('ftms cross trainer: ' + e.message); }
+    if (ftms && !ok) try { await listen(await ftms.getCharacteristic(ROWER), v => receive(parseRower(v))); ok = true; log('ftms rower'); } catch (e) { log('ftms rower: ' + e.message); }
     if (!ok && own) {
       const tx = await own.getCharacteristic(DOMYOS.write), feed = makeAssembler(p => receive(parseDomyos(p)));
       await listen(await own.getCharacteristic(DOMYOS.notify), v => feed(bytesOf(v)));
