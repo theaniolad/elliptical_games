@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Sprint timer</title>
-<meta name="claude:search" content="A camera sprint timer. A phone or webcam watches a row of coloured cones; each cone becomes a virtual light gate, and the page measures running speed in km/h with split and top speed. Big result display, runner names and a run list. Also called a speed gate or light barrier timer.">
+<meta name="claude:search" content="A camera sprint timer. A phone or webcam watches a row of coloured cones; each cone becomes a virtual light gate, and the page measures running speed live or from an uploaded video in km/h with split and top speed. Big result display, runner names and a run list. Also called a speed gate or light barrier timer.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap">
 <style>
@@ -42,6 +42,9 @@ label{display:flex;align-items:center;gap:8px;flex:1 1 220px!important}label inp
   <aside>
     <div id="big"><b id="kmh">–</b><span id="unit">km/h</span><p id="sub"></p><span id="state"></span></div>
     <div class="row"><button id="cam" class="go"></button><button id="lang"></button></div>
+    <div class="row"><button id="pick"></button><input id="file" type="file" accept="video/*" hidden>
+      <label><span id="slowL"></span> <select id="slow"><option value="1">×1</option><option value="2">×2</option><option value="4">×4</option><option value="8">×8</option></select></label></div>
+    <div class="row" id="fileRow" hidden><button id="replay"></button><button id="close"></button></div>
     <div class="row"><button id="find"></button><label><span id="gapL"></span> <input id="gap" type="number" min="0.2" max="20" step="0.1" value="1"> m</label></div>
     <div class="row"><input id="name" maxlength="14" autocomplete="off"></div>
     <ol id="runs"></ol>
@@ -74,13 +77,15 @@ const TEXT = {
     start: 'Put the camera side-on to the cones, steady, with all cones in the picture. Then tap Start camera.',
     found: '{n} cones found. Tap a cone to add or remove a gate.', none: 'No cones found. Tap each cone in the picture.',
     idle: 'Waiting', armed: 'Ready: run!', running: 'Running…', clearGates: 'Clear the gates', done: 'Result',
-    result: '{d} m in {t} s · top {top} km/h', runner: 'Runner', fps: '{f} frames per second', few: 'Too few gates crossed'},
+    result: '{d} m in {t} s · top {top} km/h', runner: 'Runner', fps: '{f} frames per second', few: 'Too few gates crossed', pick: 'Analyse a video', slowL: 'Slowed down', replay: 'Play again', close: 'Close video',
+    videoEnd: 'Video finished. Play it again or pick another one.', videoOn: 'Analysing the video…', badVideo: 'This video can’t be played here.'},
   de: {title: 'Sprint-Messung', back: 'Drachenflug', cam: 'Kamera starten', camOff: 'Kamera aus', lang: 'English', find: 'Hütchen suchen', gapL: 'Hütchen-Abstand',
     name: 'Name', clear: 'Liste leeren', unit: 'km/h', noCam: 'Keine Kamera verfügbar. Öffne die Seite über ihre https-Adresse in Chrome.',
     start: 'Kamera seitlich zu den Hütchen aufstellen, ruhig, alle Hütchen im Bild. Dann „Kamera starten“ tippen.',
     found: '{n} Hütchen gefunden. Tippe auf ein Hütchen, um ein Tor hinzuzufügen oder zu entfernen.', none: 'Keine Hütchen gefunden. Tippe im Bild auf jedes Hütchen.',
     idle: 'Warten', armed: 'Bereit: Lauf los!', running: 'Läuft…', clearGates: 'Tore frei machen', done: 'Ergebnis',
-    result: '{d} m in {t} s · Spitze {top} km/h', runner: 'Läufer', fps: '{f} Bilder pro Sekunde', few: 'Zu wenige Tore durchlaufen'},
+    result: '{d} m in {t} s · Spitze {top} km/h', runner: 'Läufer', fps: '{f} Bilder pro Sekunde', few: 'Zu wenige Tore durchlaufen', pick: 'Video auswerten', slowL: 'Verlangsamt', replay: 'Nochmal abspielen', close: 'Video schließen',
+    videoEnd: 'Video zu Ende. Nochmal abspielen oder ein anderes wählen.', videoOn: 'Video wird ausgewertet…', badVideo: 'Dieses Video lässt sich hier nicht abspielen.'},
 };
 let lang = store.get('lang', navigator.language.startsWith('de') ? 'de' : 'en');
 const t = k => TEXT[lang][k];
@@ -95,14 +100,40 @@ const v = $('vid');
 async function camera() {
   if (cam) { cam.getTracks().forEach(k => k.stop()); cam = null; labels(); return; }
   if (!navigator.mediaDevices?.getUserMedia) { hint('noCam'); return; }
+  closeVideo();
   try {
     cam = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: 'environment', width: {ideal: 1280}, height: {ideal: 720}, frameRate: {ideal: 60}}});
-    v.srcObject = cam; await v.play();
+    v.srcObject = cam; v.playbackRate = 1; await v.play();
     if (!gates.length) setTimeout(findCones, 800);
     watch();
   } catch (e) { cam = null; hint('noCam'); }
   labels();
 }
+
+// ---- Uploaded video ----
+// Timing comes from the video's own frame timestamps, so playback speed doesn't matter.
+// A slowed-down slow-motion clip stretches time: divide by its factor to get real seconds.
+let film = null;
+const live = () => !!cam || !!film;
+async function openVideo(f) {
+  if (cam) { cam.getTracks().forEach(k => k.stop()); cam = null; }
+  closeVideo();
+  film = URL.createObjectURL(f);
+  v.srcObject = null; v.src = film;
+  try {
+    await new Promise((ok, no) => { v.onloadeddata = ok; v.onerror = no; });
+    v.currentTime = 0.05; await new Promise(ok => v.onseeked = ok);
+    if (!gates.length) findCones();
+    resetRun(); v.playbackRate = 0.5; await v.play(); hint('videoOn'); watch();
+  } catch { closeVideo(); hint('badVideo'); }
+  labels();
+}
+function closeVideo() {
+  if (!film) return;
+  v.pause(); v.removeAttribute('src'); v.load(); URL.revokeObjectURL(film); film = null; labels();
+}
+function resetRun() { gates.forEach(g => { g.bg = null; g.at = null; g.occ = g.prev = 0; }); state = 'idle'; quietSince = 0; }
+v.addEventListener('ended', () => { if (!film) return; if (state === 'running') finish(); hint('videoEnd'); });
 
 // ---- Cones and gates ----
 // A gate is a thin upright strip just above a cone; a runner passing the cone changes its pixels.
@@ -122,7 +153,7 @@ function buildGates() {
   store.set('cones', cones);
 }
 function findCones() {
-  if (!cam || v.readyState < 2) return;
+  if (!live() || v.readyState < 2) return;
   sx.drawImage(v, 0, 0, SW, SH);
   const d = sx.getImageData(0, 0, SW, SH).data, mask = new Uint8Array(SW * SH);
   // Neon yellow: bright red and green, little blue, and not grass green.
@@ -175,7 +206,7 @@ function finish() {
 const gap = () => clamp(+$('gap').value || 1, 0.2, 20);
 
 function frame(now) {
-  if (!cam || v.readyState < 2) return;
+  if (!live() || v.readyState < 2) return;
   sx.drawImage(v, 0, 0, SW, SH);
   const d = sx.getImageData(0, 0, SW, SH).data;
   let busy = false;
@@ -206,16 +237,21 @@ function frame(now) {
     // Once armed it stays armed, so a runner who is still arriving at the first gate doesn't disarm it.
     if (state !== 'armed' && quietSince && now - quietSince > 1000) { state = 'armed'; labels(); }
   }
-  frames++; if (now - fpsT > 1000) { fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; $('fps').textContent = t('fps').replace('{f}', fps); }
+  frames++; if (now - fpsT > 1000) { fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; $('fps').textContent = cam ? t('fps').replace('{f}', fps) : ''; }
   draw();
 }
+let watchId = 0;
 function watch() {
+  const id = ++watchId, mine = () => id === watchId && live();
   if (v.requestVideoFrameCallback) {
-    const step = (_, m) => { frame(m.captureTime || m.expectedDisplayTime || performance.now()); if (cam) v.requestVideoFrameCallback(step); };
+    const step = (_, m) => {
+      frame(film ? m.mediaTime * 1000 / +$('slow').value : m.captureTime || m.expectedDisplayTime || performance.now());
+      if (mine()) v.requestVideoFrameCallback(step);
+    };
     v.requestVideoFrameCallback(step);
   } else {
     let lastT = -1;
-    const step = () => { if (v.currentTime !== lastT) { lastT = v.currentTime; frame(performance.now()); } if (cam) requestAnimationFrame(step); };
+    const step = () => { if (v.currentTime !== lastT) { lastT = v.currentTime; frame(film ? v.currentTime * 1000 / +$('slow').value : performance.now()); } if (mine()) requestAnimationFrame(step); };
     requestAnimationFrame(step);
   }
 }
@@ -263,8 +299,10 @@ function hint(k, n = 0) { hintKey = k; hintN = n; $('hint').textContent = t(k).r
 function labels() {
   document.documentElement.lang = lang; document.title = t('title');
   for (const k of ['title', 'back', 'find', 'gapL', 'clear', 'unit', 'lang']) $(k).textContent = t(k);
+  for (const k of ['pick', 'slowL', 'replay', 'close']) $(k).textContent = t(k);
+  $('fileRow').hidden = !film;
   $('cam').textContent = cam ? t('camOff') : t('cam'); $('name').placeholder = t('name'); $('name').ariaLabel = t('name');
-  $('state').textContent = !cam ? t('idle') : state === 'idle' && gates.length ? t('clearGates') : t(state);
+  $('state').textContent = !live() ? t('idle') : state === 'idle' && gates.length ? t('clearGates') : t(state);
   if (last) { $('kmh').textContent = last.kmh.toFixed(1); $('sub').textContent = last.name + ': ' + t('result').replace('{d}', +last.dist.toFixed(1)).replace('{t}', last.time.toFixed(2)).replace('{top}', last.top.toFixed(1)); }
   const best = Math.max(0, ...runs.map(r => r.kmh));
   $('runs').replaceChildren(...runs.map(r => {
@@ -275,7 +313,12 @@ function labels() {
   }));
   hint(hintKey, hintN);
 }
-$('cam').onclick = camera; $('find').onclick = findCones;
+$('cam').onclick = camera;
+$('pick').onclick = () => $('file').click();
+$('file').onchange = e => { const f = e.target.files[0]; if (f) openVideo(f); e.target.value = ''; };
+$('replay').onclick = async () => { if (!film) return; v.currentTime = 0; resetRun(); hint('videoOn'); await v.play(); };
+$('close').onclick = () => { closeVideo(); hint('start'); };
+$('slow').value = store.get('slow', 1); $('slow').onchange = () => store.set('slow', +$('slow').value); $('find').onclick = findCones;
 $('lang').onclick = () => { lang = lang === 'de' ? 'en' : 'de'; store.set('lang', lang); labels(); };
 $('clear').onclick = () => { runs = []; last = null; store.set('runs', runs); $('kmh').textContent = '–'; $('sub').textContent = ''; labels(); };
 $('gap').value = store.get('gap', 1); $('gap').onchange = () => { store.set('gap', gap()); labels(); };
