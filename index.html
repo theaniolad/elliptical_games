@@ -58,6 +58,7 @@ summary{min-height:44px;padding-top:10px;cursor:pointer}
   <ul id="scores"></ul>
   <details id="dbg"><summary id="dbgT"></summary><p id="live"></p><pre id="log"></pre><button id="copy"></button></details>
   <p id="ver"></p>
+  <p><a id="toSprint" href="sprint.html"></a></p>
 </div></div>
 <script id="lib">
 // ---- Protocol layer: no DOM, copy this into your own app ----
@@ -558,6 +559,7 @@ function labels() {
   if (!busy) status(statusKey, statusExtra);
   const built = new Date(document.lastModified);
   $('ver').textContent = isNaN(built) ? '' : (lang === 'de' ? 'Stand: ' : 'Updated: ') + built.toLocaleString(lang === 'de' ? 'de-DE' : 'en-GB', {dateStyle: 'medium', timeStyle: 'short'});
+  $('toSprint').textContent = lang === 'de' ? 'Sprint-Messung mit Kamera' : 'Sprint timer with camera';
   $('scores').hidden = mode === 'pause';
   $('scores').replaceChildren(...scores.map((s, i) => { const li = document.createElement('li'), b = document.createElement('b'); b.textContent = s.p; li.append(`${i + 1}. ${s.n}`, b); return li; }));
 }

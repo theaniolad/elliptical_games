@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sprint timer</title>
+<meta name="claude:search" content="A camera sprint timer. A phone or webcam watches a row of coloured cones; each cone becomes a virtual light gate, and the page measures running speed in km/h with split and top speed. Big result display, runner names and a run list. Also called a speed gate or light barrier timer.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap">
+<style>
+:root{color-scheme:light;--ink:#17324d;--grass:#2f8f4e;--cone:#d7f205;--hot:#e8472b;--paper:#fffaf0}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--grass);color:var(--ink);font:600 17px/1.4 "Baloo 2",ui-rounded,system-ui,sans-serif}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+button,input,select{font:inherit;color:inherit;min-height:46px;border-radius:14px;border:3px solid var(--ink);background:#fff;padding:4px 14px}
+button{cursor:pointer}button.go{background:var(--hot);color:#fff;font-weight:800}
+:focus-visible{outline:4px solid var(--cone);outline-offset:2px}
+header{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:10px max(16px,3vw);color:#fff}
+h1{font-size:clamp(30px,6vw,44px);line-height:1.05;margin:0}
+header a{color:#fff;font-size:16px}
+main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:16px;padding:0 max(16px,3vw) 24px;max-width:1400px;margin:auto}
+@media(max-width:800px){main{grid-template-columns:minmax(0,1fr)}}
+#view{align-self:start;position:relative;background:#000;border:4px solid var(--ink);border-radius:18px;overflow:hidden;line-height:0;min-height:200px}
+#view video,#view canvas{width:100%;height:auto}#view canvas{position:absolute;inset:0;height:100%;cursor:crosshair}
+#hint{position:absolute;left:0;right:0;bottom:0;margin:0;padding:8px 12px;background:rgba(23,50,77,.82);color:#fff;font-size:15px;line-height:1.35}
+aside{background:var(--paper);border:4px solid var(--ink);border-radius:18px;padding:14px 16px}
+#big{text-align:center;padding:4px 0 8px}
+#kmh{display:block;font-size:clamp(64px,12vw,112px);line-height:1;font-weight:800;color:var(--hot)}
+#sub{margin:4px 0 0;font-size:16px}
+#state{display:inline-block;margin-top:6px;padding:2px 12px;border-radius:99px;background:var(--ink);color:#fff;font-size:15px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0}.row>*{flex:1 1 130px}
+label{display:flex;align-items:center;gap:8px;flex:1 1 220px!important}label input{width:5.5em;flex:none}
+#runs{list-style:none;margin:8px 0;padding:0}
+#runs li{display:flex;justify-content:space-between;gap:8px;border-top:2px solid #17324d22;padding:4px 0}
+#runs li.best b{color:var(--hot)}
+#fps{font-size:14px;opacity:.75;margin:6px 0 0}
+</style>
+</head>
+<body>
+<header><h1 id="title">Sprint timer</h1><a href="./" id="back">Dragon flight</a></header>
+<main>
+  <section id="view"><video id="vid" playsinline muted></video><canvas id="ov"></canvas><p id="hint"></p></section>
+  <aside>
+    <div id="big"><b id="kmh">–</b><span id="unit">km/h</span><p id="sub"></p><span id="state"></span></div>
+    <div class="row"><button id="cam" class="go"></button><button id="lang"></button></div>
+    <div class="row"><button id="find"></button><label><span id="gapL"></span> <input id="gap" type="number" min="0.2" max="20" step="0.1" value="1"> m</label></div>
+    <div class="row"><input id="name" maxlength="14" autocomplete="off"></div>
+    <ol id="runs"></ol>
+    <div class="row"><button id="clear"></button></div>
+    <p id="fps"></p>
+  </aside>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem('sprint.' + k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('sprint.' + k, JSON.stringify(v)); } catch {} },
+};
+
+// ---- Tuning ----
+const TUNE = {
+  gateHeight: 1.6,     // gate height above each cone, in cone spacings (about a child's height)
+  gateWidth: 0.12,     // gate width, in cone spacings
+  trigger: 0.3,        // share of a gate's pixels that must change to count as a crossing
+  quiet: 0.08,         // below this a gate counts as empty
+  pixelDiff: 28,       // brightness change (0-255) that counts as "changed"
+  timeout: 3000,       // ms after the last crossing before a run is finished
+};
+
+const TEXT = {
+  en: {title: 'Sprint timer', back: 'Dragon flight', cam: 'Start camera', camOff: 'Camera off', lang: 'Deutsch', find: 'Find cones', gapL: 'Cone spacing',
+    name: 'Runner name', clear: 'Clear list', unit: 'km/h', noCam: 'No camera here. Open this page from its https address in Chrome.',
+    start: 'Put the camera side-on to the cones, steady, with all cones in the picture. Then tap Start camera.',
+    found: '{n} cones found. Tap a cone to add or remove a gate.', none: 'No cones found. Tap each cone in the picture.',
+    idle: 'Waiting', armed: 'Ready: run!', running: 'Running…', clearGates: 'Clear the gates', done: 'Result',
+    result: '{d} m in {t} s · top {top} km/h', runner: 'Runner', fps: '{f} frames per second', few: 'Too few gates crossed'},
+  de: {title: 'Sprint-Messung', back: 'Drachenflug', cam: 'Kamera starten', camOff: 'Kamera aus', lang: 'English', find: 'Hütchen suchen', gapL: 'Hütchen-Abstand',
+    name: 'Name', clear: 'Liste leeren', unit: 'km/h', noCam: 'Keine Kamera verfügbar. Öffne die Seite über ihre https-Adresse in Chrome.',
+    start: 'Kamera seitlich zu den Hütchen aufstellen, ruhig, alle Hütchen im Bild. Dann „Kamera starten“ tippen.',
+    found: '{n} Hütchen gefunden. Tippe auf ein Hütchen, um ein Tor hinzuzufügen oder zu entfernen.', none: 'Keine Hütchen gefunden. Tippe im Bild auf jedes Hütchen.',
+    idle: 'Warten', armed: 'Bereit: Lauf los!', running: 'Läuft…', clearGates: 'Tore frei machen', done: 'Ergebnis',
+    result: '{d} m in {t} s · Spitze {top} km/h', runner: 'Läufer', fps: '{f} Bilder pro Sekunde', few: 'Zu wenige Tore durchlaufen'},
+};
+let lang = store.get('lang', navigator.language.startsWith('de') ? 'de' : 'en');
+const t = k => TEXT[lang][k];
+
+// ---- Camera ----
+const SW = 320, SH = 240, small = document.createElement('canvas');
+small.width = SW; small.height = SH;
+const sx = small.getContext('2d', {willReadFrequently: true});
+let cam = null, frames = 0, fpsT = 0, fps = 0, hintKey = 'start', hintN = 0;
+const v = $('vid');
+
+async function camera() {
+  if (cam) { cam.getTracks().forEach(k => k.stop()); cam = null; labels(); return; }
+  if (!navigator.mediaDevices?.getUserMedia) { hint('noCam'); return; }
+  try {
+    cam = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: 'environment', width: {ideal: 1280}, height: {ideal: 720}, frameRate: {ideal: 60}}});
+    v.srcObject = cam; await v.play();
+    if (!gates.length) setTimeout(findCones, 800);
+    watch();
+  } catch (e) { cam = null; hint('noCam'); }
+  labels();
+}
+
+// ---- Cones and gates ----
+// A gate is a thin upright strip just above a cone; a runner passing the cone changes its pixels.
+let cones = store.get('cones', []), gates = [];
+function buildGates() {
+  cones.sort((a, b) => a.x - b.x);
+  gates = cones.map((c, i) => {
+    const near = [cones[i - 1], cones[i + 1]].filter(Boolean).map(o => Math.hypot((o.x - c.x) * SW, (o.y - c.y) * SH));
+    const sp = near.length ? near.reduce((a, b) => a + b) / near.length : 30;
+    const w = Math.max(3, sp * TUNE.gateWidth), h = sp * TUNE.gateHeight;
+    const x0 = clamp(Math.round(c.x * SW - w / 2), 0, SW - 1), x1 = clamp(Math.round(c.x * SW + w / 2), 0, SW - 1);
+    const y1 = clamp(Math.round(c.top * SH) - 1, 0, SH - 1), y0 = clamp(Math.round(y1 - h), 0, SH - 1);
+    const idx = [], step = Math.max(1, Math.round(Math.sqrt((x1 - x0 + 1) * (y1 - y0 + 1) / 500)));
+    for (let y = y0; y <= y1; y += step) for (let x = x0; x <= x1; x += step) idx.push(y * SW + x);
+    return {x0, x1, y0, y1, idx, bg: null, occ: 0, prev: 0, prevT: 0, at: null};
+  });
+  store.set('cones', cones);
+}
+function findCones() {
+  if (!cam || v.readyState < 2) return;
+  sx.drawImage(v, 0, 0, SW, SH);
+  const d = sx.getImageData(0, 0, SW, SH).data, mask = new Uint8Array(SW * SH);
+  // Neon yellow: bright red and green, little blue, and not grass green.
+  for (let p = 0, i = 0; p < mask.length; p++, i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    mask[p] = g > 150 && r > 130 && b < 0.55 * g && r > 0.72 * g && g - b > 90 ? 1 : 0;
+  }
+  const blobs = [], seen = new Uint8Array(mask.length);
+  for (let p = 0; p < mask.length; p++) {
+    if (!mask[p] || seen[p]) continue;
+    const stack = [p]; seen[p] = 1; let n = 0, X = 0, top = SH, bottom = 0;
+    while (stack.length) {
+      const q = stack.pop(), x = q % SW, y = q / SW | 0;
+      n++; X += x; top = Math.min(top, y); bottom = Math.max(bottom, y);
+      for (const o of [q - 1, q + 1, q - SW, q + SW]) if (o >= 0 && o < mask.length && mask[o] && !seen[o] && Math.abs((o % SW) - x) <= 1) { seen[o] = 1; stack.push(o); }
+    }
+    if (n >= 4 && n < 1500) blobs.push({x: X / n / SW, y: bottom / SH, top: top / SH, n});
+  }
+  // One cone can split into two blobs (a shadow or a stripe across it): merge blobs that sit close together.
+  blobs.sort((a, b) => b.n - a.n);
+  const merged = [];
+  for (const b of blobs) {
+    const m = merged.find(o => Math.abs(o.x - b.x) < 0.03 && Math.abs(o.y - b.y) < 0.05);
+    if (m) { m.top = Math.min(m.top, b.top); m.y = Math.max(m.y, b.y); m.x = (m.x * m.n + b.x * b.n) / (m.n + b.n); m.n += b.n; }
+    else merged.push({...b});
+  }
+  cones = merged.map(({x, y, top}) => ({x, y, top}));
+  buildGates(); hint(cones.length ? 'found' : 'none', cones.length);
+  state = 'idle'; quietSince = 0;
+}
+
+// ---- Runs ----
+let state = 'idle', quietSince = 0, lastCross = 0, runs = store.get('runs', []), last = null;
+function finish() {
+  const pts = gates.map((g, i) => ({d: i * gap(), t: g.at})).filter(p => p.t !== null).sort((a, b) => a.t - b.t);
+  gates.forEach(g => g.at = null);
+  state = 'done'; quietSince = 0;
+  if (pts.length < 2) { $('sub').textContent = t('few'); labels(); return; }
+  // Speed = slope of a straight line through (time, position) of every gate: uses all gates, not just two.
+  const n = pts.length, mt = pts.reduce((s, p) => s + p.t, 0) / n, md = pts.reduce((s, p) => s + p.d, 0) / n;
+  let cov = 0, vt = 0;
+  for (const p of pts) { cov += (p.t - mt) * (p.d - md); vt += (p.t - mt) ** 2; }
+  const speed = Math.abs(cov / vt) * 1000;                  // m/s (times in ms)
+  let top = 0;
+  for (let i = 1; i < n; i++) top = Math.max(top, Math.abs(pts[i].d - pts[i - 1].d) / ((pts[i].t - pts[i - 1].t) / 1000));
+  last = {name: $('name').value.trim() || t('runner'), kmh: speed * 3.6, top: top * 3.6, dist: Math.abs(pts[n - 1].d - pts[0].d), time: (pts[n - 1].t - pts[0].t) / 1000, when: Date.now()};
+  runs.unshift(last); runs = runs.slice(0, 30); store.set('runs', runs); store.set('name', $('name').value);
+  beep(880, 1320); labels();
+}
+const gap = () => clamp(+$('gap').value || 1, 0.2, 20);
+
+function frame(now) {
+  if (!cam || v.readyState < 2) return;
+  sx.drawImage(v, 0, 0, SW, SH);
+  const d = sx.getImageData(0, 0, SW, SH).data;
+  let busy = false;
+  for (const g of gates) {
+    const L = new Float32Array(g.idx.length);
+    for (let k = 0; k < L.length; k++) { const i = g.idx[k] * 4; L[k] = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11; }
+    if (!g.bg) g.bg = Float32Array.from(L);
+    let c = 0;
+    for (let k = 0; k < L.length; k++) if (Math.abs(L[k] - g.bg[k]) > TUNE.pixelDiff) c++;
+    g.prev = g.occ; g.occ = c / L.length;
+    // Learn the background only while the gate is empty and no run is on.
+    if (g.occ < TUNE.quiet && state !== 'running') for (let k = 0; k < L.length; k++) g.bg[k] += (L[k] - g.bg[k]) * 0.08;
+    if (g.occ >= TUNE.quiet) busy = true;
+    if ((state === 'armed' || state === 'running') && g.at === null && g.occ >= TUNE.trigger && g.prev < TUNE.trigger) {
+      // Sub-frame timing: where between the two frames the share crossed the trigger level.
+      const f = (TUNE.trigger - g.prev) / Math.max(1e-6, g.occ - g.prev);
+      g.at = g.prevT + (now - g.prevT) * clamp(f, 0, 1); lastCross = now;
+      if (state === 'armed') { state = 'running'; beep(660); labels(); }
+    }
+    g.prevT = now;
+  }
+  if (state === 'running') {
+    const ends = gates.length > 1 && gates[0].at !== null && gates[gates.length - 1].at !== null;
+    if (ends || now - lastCross > TUNE.timeout) finish();
+  } else if (gates.length > 1) {
+    // Arm by itself once every gate has been empty for a second.
+    if (busy) quietSince = 0; else if (!quietSince) quietSince = now;
+    // Once armed it stays armed, so a runner who is still arriving at the first gate doesn't disarm it.
+    if (state !== 'armed' && quietSince && now - quietSince > 1000) { state = 'armed'; labels(); }
+  }
+  frames++; if (now - fpsT > 1000) { fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; $('fps').textContent = t('fps').replace('{f}', fps); }
+  draw();
+}
+function watch() {
+  if (v.requestVideoFrameCallback) {
+    const step = (_, m) => { frame(m.captureTime || m.expectedDisplayTime || performance.now()); if (cam) v.requestVideoFrameCallback(step); };
+    v.requestVideoFrameCallback(step);
+  } else {
+    let lastT = -1;
+    const step = () => { if (v.currentTime !== lastT) { lastT = v.currentTime; frame(performance.now()); } if (cam) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  }
+}
+
+// ---- Drawing ----
+function draw() {
+  const o = $('ov'), c = o.getContext('2d');
+  if (o.width !== v.videoWidth) { o.width = v.videoWidth; o.height = v.videoHeight; }
+  const kx = o.width / SW, ky = o.height / SH;
+  c.clearRect(0, 0, o.width, o.height);
+  c.font = `800 ${Math.round(o.height / 26)}px "Baloo 2",system-ui`; c.textAlign = 'center';
+  gates.forEach((g, i) => {
+    c.lineWidth = Math.max(3, o.width / 300);
+    c.strokeStyle = g.at !== null ? '#e8472b' : g.occ >= TUNE.trigger ? '#ffd23f' : '#ffffff';
+    c.fillStyle = g.at !== null ? 'rgba(232,71,43,.35)' : `rgba(255,210,63,${Math.min(0.5, g.occ)})`;
+    c.fillRect(g.x0 * kx, g.y0 * ky, (g.x1 - g.x0 + 1) * kx, (g.y1 - g.y0 + 1) * ky);
+    c.strokeRect(g.x0 * kx, g.y0 * ky, (g.x1 - g.x0 + 1) * kx, (g.y1 - g.y0 + 1) * ky);
+    c.fillStyle = '#fff'; c.strokeStyle = '#17324d'; c.lineWidth = 4;
+    const label = +(i * gap()).toFixed(1) + ' m', lx = (g.x0 + g.x1) / 2 * kx, ly = g.y0 * ky - 8;
+    c.strokeText(label, lx, ly); c.fillText(label, lx, ly);
+  });
+}
+$('ov').addEventListener('pointerdown', e => {
+  const r = e.target.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+  const hit = cones.findIndex(c => Math.abs(c.x - x) < 0.025 && y > c.top - 0.15 && y < c.y + 0.05);
+  if (hit >= 0) cones.splice(hit, 1); else cones.push({x, y, top: y - 0.02});
+  buildGates(); hint(cones.length ? 'found' : 'none', cones.length); state = 'idle'; quietSince = 0;
+});
+
+// ---- Sound ----
+let ac;
+function beep(...notes) {
+  try {
+    ac ??= new (window.AudioContext || window.webkitAudioContext)();
+    notes.forEach((f, i) => {
+      const o = ac.createOscillator(), g = ac.createGain(), at = ac.currentTime + i * 0.12;
+      o.type = 'triangle'; o.frequency.value = f; g.gain.setValueAtTime(0.2, at); g.gain.exponentialRampToValueAtTime(0.001, at + 0.25);
+      o.connect(g).connect(ac.destination); o.start(at); o.stop(at + 0.25);
+    });
+  } catch {}
+}
+
+// ---- Labels ----
+function hint(k, n = 0) { hintKey = k; hintN = n; $('hint').textContent = t(k).replace('{n}', n); }
+function labels() {
+  document.documentElement.lang = lang; document.title = t('title');
+  for (const k of ['title', 'back', 'find', 'gapL', 'clear', 'unit', 'lang']) $(k).textContent = t(k);
+  $('cam').textContent = cam ? t('camOff') : t('cam'); $('name').placeholder = t('name'); $('name').ariaLabel = t('name');
+  $('state').textContent = !cam ? t('idle') : state === 'idle' && gates.length ? t('clearGates') : t(state);
+  if (last) { $('kmh').textContent = last.kmh.toFixed(1); $('sub').textContent = last.name + ': ' + t('result').replace('{d}', +last.dist.toFixed(1)).replace('{t}', last.time.toFixed(2)).replace('{top}', last.top.toFixed(1)); }
+  const best = Math.max(0, ...runs.map(r => r.kmh));
+  $('runs').replaceChildren(...runs.map(r => {
+    const li = document.createElement('li'), b = document.createElement('b');
+    li.className = r.kmh === best ? 'best' : ''; b.textContent = r.kmh.toFixed(1) + ' km/h';
+    li.append(r.name + ' · ' + new Date(r.when).toLocaleTimeString(lang, {hour: '2-digit', minute: '2-digit'}), b);
+    return li;
+  }));
+  hint(hintKey, hintN);
+}
+$('cam').onclick = camera; $('find').onclick = findCones;
+$('lang').onclick = () => { lang = lang === 'de' ? 'en' : 'de'; store.set('lang', lang); labels(); };
+$('clear').onclick = () => { runs = []; last = null; store.set('runs', runs); $('kmh').textContent = '–'; $('sub').textContent = ''; labels(); };
+$('gap').value = store.get('gap', 1); $('gap').onchange = () => { store.set('gap', gap()); labels(); };
+$('name').value = store.get('name', '');
+buildGates(); labels();
+}
+</script>
+</body>
+</html>
