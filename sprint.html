@@ -20,8 +20,8 @@ header a{color:#fff;font-size:16px}
 main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:16px;padding:0 max(16px,3vw) 24px;max-width:1400px;margin:auto}
 @media(max-width:800px){main{grid-template-columns:minmax(0,1fr)}}
 #view{align-self:start;position:relative;background:#000;border:4px solid var(--ink);border-radius:18px;overflow:hidden;line-height:0;min-height:200px}
-#view video,#view canvas{width:100%;height:auto}#view canvas{position:absolute;inset:0;height:100%;cursor:crosshair}
-#hint{position:absolute;left:0;right:0;bottom:0;margin:0;padding:8px 12px;background:rgba(23,50,77,.82);color:#fff;font-size:15px;line-height:1.35}
+#view video,#view canvas{width:100%;height:auto}#view canvas{position:absolute;left:0;top:0;height:auto;cursor:crosshair;touch-action:none}
+#hint{margin:0;padding:8px 12px;background:rgba(23,50,77,.82);color:#fff;font-size:15px;line-height:1.35}
 aside{background:var(--paper);border:4px solid var(--ink);border-radius:18px;padding:14px 16px}
 #big{text-align:center;padding:4px 0 8px}
 #kmh{display:block;font-size:clamp(64px,12vw,112px);line-height:1;font-weight:800;color:var(--hot)}
@@ -75,14 +75,14 @@ const TEXT = {
   en: {title: 'Sprint timer', back: 'Dragon flight', cam: 'Start camera', camOff: 'Camera off', lang: 'Deutsch', find: 'Find cones', gapL: 'Cone spacing',
     name: 'Runner name', clear: 'Clear list', unit: 'km/h', noCam: 'No camera here. Open this page from its https address in Chrome.',
     start: 'Put the camera side-on to the cones, steady, with all cones in the picture. Then tap Start camera.',
-    found: '{n} cones found. Tap a cone to add or remove a gate.', none: 'No cones found. Tap each cone in the picture.',
+    found: '{n} gates. Tap a missing cone to add it, tap a gate to remove it.', none: 'No cones found. Tap each cone in the picture.',
     idle: 'Waiting', armed: 'Ready: run!', running: 'Running…', clearGates: 'Clear the gates', done: 'Result',
     result: '{d} m in {t} s · top {top} km/h', runner: 'Runner', fps: '{f} frames per second', few: 'Too few gates crossed', pick: 'Analyse a video', slowL: 'Slowed down', replay: 'Play again', close: 'Close video',
     videoEnd: 'Video finished. Play it again or pick another one.', videoOn: 'Analysing the video…', badVideo: 'This video can’t be played here.'},
   de: {title: 'Sprint-Messung', back: 'Drachenflug', cam: 'Kamera starten', camOff: 'Kamera aus', lang: 'English', find: 'Hütchen suchen', gapL: 'Hütchen-Abstand',
     name: 'Name', clear: 'Liste leeren', unit: 'km/h', noCam: 'Keine Kamera verfügbar. Öffne die Seite über ihre https-Adresse in Chrome.',
     start: 'Kamera seitlich zu den Hütchen aufstellen, ruhig, alle Hütchen im Bild. Dann „Kamera starten“ tippen.',
-    found: '{n} Hütchen gefunden. Tippe auf ein Hütchen, um ein Tor hinzuzufügen oder zu entfernen.', none: 'Keine Hütchen gefunden. Tippe im Bild auf jedes Hütchen.',
+    found: '{n} Tore. Tippe auf ein fehlendes Hütchen, um es hinzuzufügen, oder auf ein Tor, um es zu entfernen.', none: 'Keine Hütchen gefunden. Tippe im Bild auf jedes Hütchen.',
     idle: 'Warten', armed: 'Bereit: Lauf los!', running: 'Läuft…', clearGates: 'Tore frei machen', done: 'Ergebnis',
     result: '{d} m in {t} s · Spitze {top} km/h', runner: 'Läufer', fps: '{f} Bilder pro Sekunde', few: 'Zu wenige Tore durchlaufen', pick: 'Video auswerten', slowL: 'Verlangsamt', replay: 'Nochmal abspielen', close: 'Video schließen',
     videoEnd: 'Video zu Ende. Nochmal abspielen oder ein anderes wählen.', videoOn: 'Video wird ausgewertet…', badVideo: 'Dieses Video lässt sich hier nicht abspielen.'},
@@ -133,6 +133,7 @@ function closeVideo() {
   v.pause(); v.removeAttribute('src'); v.load(); URL.revokeObjectURL(film); film = null; labels();
 }
 function resetRun() { gates.forEach(g => { g.bg = null; g.at = null; g.occ = g.prev = 0; }); state = 'idle'; quietSince = 0; }
+v.addEventListener('seeked', () => draw());
 v.addEventListener('ended', () => { if (!film) return; if (state === 'running') finish(); hint('videoEnd'); });
 
 // ---- Cones and gates ----
@@ -182,7 +183,7 @@ function findCones() {
   }
   cones = merged.map(({x, y, top}) => ({x, y, top}));
   buildGates(); hint(cones.length ? 'found' : 'none', cones.length);
-  state = 'idle'; quietSince = 0;
+  state = 'idle'; quietSince = 0; draw();
 }
 
 // ---- Runs ----
@@ -276,9 +277,12 @@ function draw() {
 }
 $('ov').addEventListener('pointerdown', e => {
   const r = e.target.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
-  const hit = cones.findIndex(c => Math.abs(c.x - x) < 0.025 && y > c.top - 0.15 && y < c.y + 0.05);
+  if (!v.videoWidth) return;
+  e.preventDefault();
+  // A tap near a gate removes it; anywhere else it adds a cone there (tap the cone itself).
+  const hit = cones.findIndex(c => Math.abs(c.x - x) < 0.03 && y > c.top - 0.3 && y < c.y + 0.06);
   if (hit >= 0) cones.splice(hit, 1); else cones.push({x, y, top: y - 0.02});
-  buildGates(); hint(cones.length ? 'found' : 'none', cones.length); state = 'idle'; quietSince = 0;
+  buildGates(); hint(cones.length ? 'found' : 'none', cones.length); state = 'idle'; quietSince = 0; draw(); labels();
 });
 
 // ---- Sound ----
